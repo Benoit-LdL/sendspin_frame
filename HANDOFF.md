@@ -40,7 +40,10 @@ tools/test_server.py         fake Music Assistant + fake Photo Frames, for end-t
 tests/test_basics.py         unit tests (config, rendering, RGB565, letterbox trim, MQTT, ...)
 tests/test_updates.py        update helper parsing, UpdateManager with a fake helper, entities
 install.sh                   Pi installer (uv, venv in /opt/sendspin-frame, Inter font, user
-                             `sendspin`, systemd, disables getty@tty1, cmdline.txt tweaks)
+                             `sendspin`, systemd, disables getty@tty1, cmdline.txt tweaks,
+                             runs sendspin-frame-debloat)
+bin/sendspin-frame-debloat   masks unneeded services (Bluetooth, ModemManager, ...), WiFi
+                             power saving off; --status / --undo / --keep, KEEP in debloat.conf
 systemd/sendspin-frame.service
 config.example.toml          all options, documented
 docs/screenshots/            README screenshots
@@ -130,6 +133,18 @@ docs/screenshots/            README screenshots
   "protocol player" in MA; the player owning the queue is the one listing our id in
   `output_protocols` (found via `players/all` with `return_protocol_players`). **Not yet
   tested against a real Music Assistant.**
+
+- Debloat (2026-11-30), because the Zero 2 W felt laggy: `bin/sendspin-frame-debloat`, run by
+  install.sh (so also by every "Update sendspin-frame"). It masks bluetooth + hciuart (and adds
+  `dtoverlay=disable-bt` to config.txt, in a marked block that `--undo` removes), ModemManager,
+  triggerhappy, udisks2 and man-db.timer (plus the man-db `auto-update` flag via debconf).
+  It also turns WiFi power saving off: NetworkManager conf.d `wifi.powersave = 2`, plus `iw`
+  so it applies straight away. Each item is skipped when not installed. Opt-outs are kept in
+  `KEEP` in /etc/sendspin-frame/debloat.conf. The update helper runs install.sh without
+  arguments, so a command-line flag alone would be forgotten at the next update. `--undo ITEM`
+  adds the item to KEEP; `install.sh --no-debloat` puts `all` there. avahi stays on on purpose
+  (`<hostname>.local`). Tested in Git Bash with fake systemctl / iw / debconf. **Not yet tried
+  on the Pi.**
 
 ## Bugs found and fixed during testing
 

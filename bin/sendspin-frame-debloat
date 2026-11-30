@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# sendspin-frame-debloat: switch off background services that a sendspin-frame doesn't need, so
+# the Pi's CPU, RAM and radio are left for the audio and the screen (it shows on a Pi Zero 2 W).
+# install.sh installs this to /usr/local/sbin and runs it, so every "Update sendspin-frame" runs
+# it too. Every change can be undone.
+#
+#   sendspin-frame-debloat                 switch off every item that isn't in KEEP
+#   sendspin-frame-debloat --status        what is off, item by item
+#   sendspin-frame-debloat --undo ITEM...  switch items back on, and add them to KEEP
+#   sendspin-frame-debloat --keep ITEM...  only add items to KEEP (nothing is switched on or off)
+#   ITEM: bluetooth modemmanager triggerhappy udisks2 man-db wifi-powersave, or "all"
+#
+# KEEP is in /etc/sendspin-frame/debloat.conf. Items listed there are left alone, also by
+# updates. Services are masked, not uninstalled: a masked service can't be started, not even
+# through D-Bus, and package upgrades keep the mask. Unmasking (--undo) puts back the service's
+# earlier state (enabled or not).
+set -uo pipefail
+
+CONF=/etc/sendspin-frame/debloat.conf
+NM_CONF=/etc/NetworkManager/conf.d/sendspin-frame-wifi-powersave.conf
+MANDB_FLAG=/var/lib/man-db/auto-update
+BOOT_CONFIG=/boot/firmware/config.txt
+[[ -f $BOOT_CONFIG ]] || BOOT_CONFIG=/boot/config.txt
+BT_MARK="# sendspin-frame-debloat: Bluetooth off (undo: sudo sendspin-frame-debloat --undo bluetooth)"
+
+ITEMS=(bluetooth modemmanager triggerhappy udisks2 man-db wifi-powersave)
+declare -A UNITS=(
+    [bluetooth]="bluetooth.service hciuart.service"
+    [modemmanager]="ModemManager.service"
+    [triggerhappy]="triggerhappy.socket triggerhappy.service"
+    [udisks2]="udisks2.service"
+    [man-db]="man-db.timer"
+    [wifi-powersave]=""
+)
+declare -A WHAT=(
+    [bluetooth]="Bluetooth: bluetoothd, hciuart and the radio (dtoverlay=disable-bt)"
+    [modemmanager]="ModemManager: 3G/4G modems"
+    [triggerhappy]="triggerhappy: keyboard hotkey daemon"
+    [udisks2]="udisks2: disk automounting, for desktops"
+    [man-db]="man-db: man page index rebuilds (daily, and after each apt install)"
+    [wifi-powersave]="WiFi power saving: the WiFi dozes between packets (lag spikes)"
+)
+REBOOT=0
+
+usage() {
+    echo "usage: sendspin-frame-debloat [--status | --undo ITEM... | --keep ITEM...]"
+    echo "items: ${ITEMS[*]} all"
+}
+report() { printf '  %-15s %s\n' "$1" "$2"; }
+known() { local i; for i in all "${ITEMS[@]}"; do [[ $1 == "$i" ]] && return 0; done; return 1; }
+kept() { [[ " $KEEP " == *" $1 "* || " $KEEP " == *" all "* ]]; }
+
+# --------------------------------------------------------------------------- system state
+
+unit_exists() { [[ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)" ]]; }
+unit_masked() { [[ "$(systemctl is-enabled "$1" 2>/dev/null)" == masked* ]]; }
+present_units() {
+    local u
+    for u in ${UNITS[$1]}; do unit_exists "$u" && echo "$u"; done
+}
+bt_overlay_set() { grep -Eq '^[[:space:]]*dtoverlay=(pi3-)?disable-bt' "$BOOT_CONFIG" 2>/dev/null; }
+
+# off = switched off, on = as Raspberry Pi OS ships it, absent = not installed
+state() {
+    local item=$1 u units
+    units=$(present_units "$item")
+    case $item in
+        bluetooth)      [[ -n $units || -f $BOOT_CONFIG ]] || { echo absent; return; } ;;
+        wifi-powersave) [[ -d ${NM_CONF%/*} ]] || { echo absent; return; } ;;
+        *)              [[ -n $units ]] || { echo absent; return; } ;;
+    esac
+    for u in $units; do unit_masked "$u" || { echo on; return; }; done
+    case $item in
+        bluetooth)      [[ ! -f $BOOT_CONFIG ]] || bt_overlay_set || { echo on; return; } ;;
+        man-db)         [[ ! -e $MANDB_FLAG ]] || { echo on; return; } ;;
+        wifi-powersave) [[ -f $NM_CONF ]] || { echo on; return; } ;;
+    esac
+    echo off
+}
+
+# --------------------------------------------------------------------------- changes
+
+# Right now, on every WiFi interface. NetworkManager's setting applies from the next connect.
+wifi_power_save() {
+    local dev
+    command -v iw >/dev/null 2>&1 || return 0
+    for dev in /sys/class/net/*/wireless; do
+        [[ -e $dev ]] || continue
+        dev=${dev%/wireless}
+        iw dev "${dev##*/}" set power_save "$1" 2>/dev/null
+    done
+}
+
+bt_overlay_add() {
+    [[ -e $BOOT_CONFIG.sendspin-frame.bak ]] || cp "$BOOT_CONFIG" "$BOOT_CONFIG.sendspin-frame.bak"
+    [[ -z $(tail -c 1 "$BOOT_CONFIG") ]] || echo >> "$BOOT_CONFIG"
+    # Its own [all], so an earlier [pi4] or similar section doesn't limit it.
+    printf '%s\n[all]\ndtoverlay=disable-bt\n' "$BT_MARK" >> "$BOOT_CONFIG"
+    REBOOT=1
+}
+
+bt_overlay_remove() {  # only the lines bt_overlay_add wrote
+    { [[ -f $BOOT_CONFIG ]] && grep -qxF "$BT_MARK" "$BOOT_CONFIG"; } || return 0
+    awk -v mark="$BT_MARK" '
+        $0 == mark { drop = 2; next }
+        drop && ($0 == "[all]" || $0 == "dtoverlay=disable-bt") { drop--; next }
+        { drop = 0; print }
+    ' "$BOOT_CONFIG" > "$BOOT_CONFIG.tmp" && mv "$BOOT_CONFIG.tmp" "$BOOT_CONFIG"
+    REBOOT=1
+}
+
+apply() {
+    local item=$1 units
+    units=$(present_units "$item")
+    # shellcheck disable=SC2086  # a list of unit names
+    [[ -z $units ]] || systemctl mask --now $units >/dev/null 2>&1
+    case $item in
+        bluetooth)
+            # The service alone leaves the radio and the kernel's Bluetooth stack running. On a
+            # Zero, Bluetooth and WiFi share one chip and antenna.
+            [[ ! -f $BOOT_CONFIG ]] || bt_overlay_set || bt_overlay_add ;;
+        man-db)
+            # The flag file makes every apt install rebuild the index (slow on a Zero); debconf
+            # keeps man-db upgrades from putting it back.
+            echo "man-db man-db/auto-update boolean false" | debconf-set-selections 2>/dev/null
+            rm -f "$MANDB_FLAG" ;;
+        wifi-powersave)
+            printf '%s\n' "# Written by sendspin-frame-debloat: WiFi power saving off (it gives lag spikes)." \
+                "# Undo: sudo sendspin-frame-debloat --undo wifi-powersave" \
+                "[connection]" "wifi.powersave = 2" > "$NM_CONF"
+            wifi_power_save off ;;
+    esac
+}
+
+undo() {
+    local item=$1 u
+    for u in $(present_units "$item"); do
+        unit_masked "$u" || continue
+        systemctl unmask "$u" >/dev/null 2>&1
+        # Back to its earlier state: running if it's enabled.
+        if [[ "$(systemctl is-enabled "$u" 2>/dev/null)" == enabled ]]; then
+            systemctl start "$u" >/dev/null 2>&1
+        fi
+    done
+    case $item in
+        bluetooth) bt_overlay_remove ;;
+        man-db)
+            echo "man-db man-db/auto-update boolean true" | debconf-set-selections 2>/dev/null
+            touch "$MANDB_FLAG" ;;
+        wifi-powersave)
+            if [[ -f $NM_CONF ]]; then rm -f "$NM_CONF"; wifi_power_save on; fi ;;
+    esac
+}
+
+# --------------------------------------------------------------------------- KEEP
+
+new_conf() {
+    mkdir -p "${CONF%/*}"
+    cat > "$CONF" <<'EOF'
+# sendspin-frame-debloat switches off background services a sendspin-frame doesn't need. It
+# runs with install.sh, so also with every update. Items listed in KEEP are left alone:
+#
+#   bluetooth       Bluetooth: bluetoothd, hciuart and the radio (dtoverlay=disable-bt in config.txt)
+#   modemmanager    ModemManager, for 3G/4G modems
+#   triggerhappy    keyboard hotkey daemon
+#   udisks2         disk automounting, for desktops
+#   man-db          man page index rebuilds (daily, and after each apt install)
+#   wifi-powersave  WiFi power saving (in KEEP: power saving stays on)
+#   all             all of the above
+#
+# What is off:       sudo sendspin-frame-debloat --status
+# Switch back on:    sudo sendspin-frame-debloat --undo <item>   (this also adds it here)
+# Switch off again:  remove it here, then run  sudo sendspin-frame-debloat
+KEEP=""
+EOF
+}
+
+read_keep() {
+    local raw word
+    local -a words
+    KEEP=""
+    raw=$(sed -nE 's/^[[:space:]]*KEEP[[:space:]]*=[[:space:]]*"?([^"#]*)"?.*/\1/p' "$CONF" 2>/dev/null | tail -n 1)
+    read -r -a words <<< "$raw"
+    for word in "${words[@]}"; do
+        if known "$word"; then
+            KEEP="${KEEP:+$KEEP }$word"
+        else
+            echo "Ignoring unknown item '$word' in KEEP ($CONF)" >&2
+        fi
+    done
+}
+
+add_keep() {
+    local item
+    for item; do
+        if [[ $item == all ]]; then KEEP=all; break; fi
+        kept "$item" || KEEP="${KEEP:+$KEEP }$item"
+    done
+    if grep -qE '^[[:space:]]*KEEP[[:space:]]*=' "$CONF"; then
+        sed -i -E "s/^[[:space:]]*KEEP[[:space:]]*=.*/KEEP=\"$KEEP\"/" "$CONF"
+    else
+        printf 'KEEP="%s"\n' "$KEEP" >> "$CONF"
+    fi
+}
+
+# --------------------------------------------------------------------------- main
+
+mode=apply
+case "${1:-}" in
+    "") ;;
+    --status) mode=status ;;
+    --undo|--keep)
+        mode=${1#--}
+        shift
+        [[ $# -gt 0 ]] || { usage >&2; exit 2; }
+        for item; do
+            known "$item" || { echo "Unknown item: $item" >&2; usage >&2; exit 2; }
+        done ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+if [[ $mode == status ]]; then
+    read_keep
+    for item in "${ITEMS[@]}"; do
+        s=$(state "$item")
+        [[ $s == absent ]] && s="not installed"
+        kept "$item" && s="$s (KEEP)"
+        printf '  %-15s %-20s %s\n' "$item" "$s" "${WHAT[$item]}"
+    done
+    exit 0
+fi
+
+[[ $EUID -eq 0 ]] || { echo "Please run with sudo." >&2; exit 1; }
+[[ -f $CONF ]] || new_conf
+read_keep
+rc=0
+
+case $mode in
+    keep)
+        add_keep "$@"
+        echo "KEEP=\"$KEEP\" in $CONF: left alone from now on." ;;
+    undo)
+        add_keep "$@"  # first, so an update can't switch them off again
+        targets=("$@")
+        [[ " $* " == *" all "* ]] && targets=("${ITEMS[@]}")
+        for item in "${targets[@]}"; do
+            # Also when it looks "on": a part may still be off (undo is safe to repeat).
+            if [[ $(state "$item") == absent ]]; then
+                report "$item" "not installed"
+                continue
+            fi
+            undo "$item"
+            if [[ $(state "$item") == on ]]; then
+                report "$item" "back on"
+            else
+                report "$item" "FAILED: still (partly) off"
+                rc=1
+            fi
+        done ;;
+    apply)
+        for item in "${ITEMS[@]}"; do
+            if kept "$item"; then
+                report "$item" "left alone (KEEP)"
+                continue
+            fi
+            case $(state "$item") in
+                absent) report "$item" "not installed" ;;
+                off) report "$item" "off" ;;
+                on)
+                    apply "$item"
+                    if [[ $(state "$item") == off ]]; then
+                        report "$item" "switched off"
+                    else
+                        report "$item" "FAILED to switch off"
+                        rc=1
+                    fi ;;
+            esac
+        done ;;
+esac
+
+if [[ $REBOOT -eq 1 ]]; then
+    echo "  Reboot to finish (Bluetooth is set in $BOOT_CONFIG):  sudo reboot"
+fi
+exit $rc

@@ -111,10 +111,38 @@ The installer does the following:
 - Frees the screen for the app: disables the login prompt on tty1, and adds `consoleblank=0
   vt.global_cursor_default=0 logo.nologo` to `cmdline.txt`. A backup of `cmdline.txt` is saved
   next to it. Run with `--no-boot-tweaks` to skip the `cmdline.txt` changes.
+- Switches off background services the player doesn't need, and WiFi power saving (see below).
+  Run with `--no-debloat` to skip this.
 
 Run it again after a `git pull` to update. Your config is kept.
 
 The player then shows up in Music Assistant on its own, through mDNS.
+
+### Background services the installer switches off
+
+Raspberry Pi OS Lite still runs a few services that a sendspin-frame never uses. On a Pi Zero
+2 W they take RAM, CPU time and radio time away from the audio and the screen. So `install.sh`
+runs `sendspin-frame-debloat`, which switches these off:
+
+| Item | What |
+|---|---|
+| `bluetooth` | Bluetooth: `bluetoothd`, `hciuart`, and the radio itself (`dtoverlay=disable-bt` in `config.txt`, from the next reboot). On the Zero, Bluetooth and WiFi share one chip and antenna. |
+| `modemmanager` | ModemManager, for 3G/4G modems. |
+| `triggerhappy` | Hotkey daemon for keyboards. |
+| `udisks2` | Disk automounting, for desktops. |
+| `man-db` | Rebuilds of the man page index: daily, and after every `apt install` (slow on a Zero). `man` itself still works. |
+| `wifi-powersave` | WiFi power saving. The WiFi dozes between packets, which gives lag spikes (SSH, audio). |
+
+The services are masked (`systemctl mask`), not uninstalled. Items that aren't installed are
+skipped. SSH, mDNS (`avahi-daemon`, for `<hostname>.local`), NetworkManager, time sync, cron and
+swap are not touched.
+
+- `sendspin-frame-debloat --status` shows what is off.
+- `sudo sendspin-frame-debloat --undo bluetooth` switches an item back on (`--undo all` for
+  every item). It also adds the item to `KEEP` in `/etc/sendspin-frame/debloat.conf`, so
+  updates leave it alone from then on. To switch it off again, remove it from `KEEP` and run
+  `sudo sendspin-frame-debloat`.
+- `install.sh --no-debloat` puts `all` in `KEEP`: nothing is switched off, now or by updates.
 
 ## Configure
 
@@ -321,7 +349,8 @@ sendspin_frame/
   state.py       thread-safe state shared between asyncio and the render thread
 tools/           preview renderer and fake server for testing
 systemd/         service unit
-bin/             sendspin-frame-update wrapper (installed to /usr/local/sbin)
+bin/             sendspin-frame-update wrapper and sendspin-frame-debloat (both installed to
+                 /usr/local/sbin)
 install.sh       Raspberry Pi installer
 ```
 

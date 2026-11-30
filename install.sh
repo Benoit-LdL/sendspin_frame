@@ -6,6 +6,8 @@
 #
 # Re-running it updates the app and keeps your /etc/sendspin-frame/config.toml.
 # Options:  --no-boot-tweaks   don't touch /boot/firmware/cmdline.txt
+#           --no-debloat       don't switch off unneeded background services (Bluetooth, ...), now
+#                              or in later updates; see bin/sendspin-frame-debloat
 set -euo pipefail
 
 APP_DIR=/opt/sendspin-frame
@@ -15,7 +17,14 @@ FONT_DIR=/usr/local/share/fonts/inter
 INTER_URL=https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOT_TWEAKS=1
-[[ "${1:-}" == "--no-boot-tweaks" ]] && BOOT_TWEAKS=0
+DEBLOAT=1
+for arg in "$@"; do
+    case "$arg" in
+        --no-boot-tweaks) BOOT_TWEAKS=0 ;;
+        --no-debloat) DEBLOAT=0 ;;
+        *) echo "Unknown option: $arg (options: --no-boot-tweaks, --no-debloat)"; exit 1 ;;
+    esac
+done
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
@@ -126,6 +135,16 @@ if [[ $BOOT_TWEAKS -eq 1 ]]; then
     fi
 fi
 
+say "Switching off background services sendspin-frame doesn't need"
+# Bluetooth, ModemManager, ... and WiFi power saving, unless listed in KEEP in
+# /etc/sendspin-frame/debloat.conf. --no-debloat puts "all" there, so updates skip it too.
+install -m 755 "$APP_DIR/bin/sendspin-frame-debloat" /usr/local/sbin/sendspin-frame-debloat
+if [[ $DEBLOAT -eq 1 ]]; then
+    /usr/local/sbin/sendspin-frame-debloat || echo "WARNING: some of them could not be switched off (see above)."
+else
+    /usr/local/sbin/sendspin-frame-debloat --keep all || echo "WARNING: could not write $CONF_DIR/debloat.conf."
+fi
+
 systemctl restart sendspin-frame.service
 
 say "Done!"
@@ -134,6 +153,7 @@ cat <<EOF
   * Configuration:   sudo nano $CONF_DIR/config.toml && sudo systemctl restart sendspin-frame
   * Audio outputs:   sudo -u $SVC_USER $APP_DIR/.venv/bin/sendspin audio-devices list
   * The player shows up in Music Assistant automatically (Sendspin provider, via mDNS).
+  * Background services switched off:   sudo sendspin-frame-debloat --status
 EOF
-[[ $BOOT_TWEAKS -eq 1 ]] && echo "  * Reboot once so the boot options take effect:  sudo reboot"
+[[ $BOOT_TWEAKS -eq 1 || $DEBLOAT -eq 1 ]] && echo "  * Reboot once so the boot options take effect:  sudo reboot"
 exit 0
