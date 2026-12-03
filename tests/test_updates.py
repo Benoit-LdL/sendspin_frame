@@ -242,3 +242,78 @@ def test_update_entities_discovery(tmp_path):
     assert not by_key["update_system"].restorable and by_key["update_system"].has_command
     p = json.loads(b.discovery_payload(by_key["update_all"]))
     assert p["command_topic"] == "sendspin_frame/tv/update_all/set" and p["name"] == "Update all"
+
+
+def test_helper_sendspin_packages():
+    listing = [
+        {"name": "aiosendspin", "version": "10.2.2", "latest_version": "12.1.0"},
+        {"name": "pillow", "version": "10.1.0", "latest_version": "11.0.0"},
+    ]
+    installed = {"sendspin": "9.1.0", "aiosendspin": "10.2.2", "aiosendspin_mpris": "2.1.1",
+                 "sendspin-frame": "0.1.0", "pillow": "10.1.0"}
+    assert helper.sendspin_packages(installed, listing) == [
+        {"name": "aiosendspin", "installed": "10.2.2", "latest": "12.1.0"},
+        {"name": "aiosendspin_mpris", "installed": "2.1.1", "latest": "2.1.1"},
+        {"name": "sendspin", "installed": "9.1.0", "latest": "9.1.0"},  # not listed: up to date
+    ]
+    # Pinned by sendspin, so not something "Update sendspin-frame" could upgrade.
+    assert helper.outdated_python_packages(listing, set()) == [
+        {"name": "pillow", "installed": "10.1.0", "latest": "11.0.0"}]
+
+
+def test_helper_reads_the_sendspin_pin():
+    pyproject = textwrap.dedent("""\
+        dependencies = [
+            # Pinned: we extend the upstream daemon class.
+            "sendspin==9.1.0",
+            "pillow>=10.1",
+        ]
+    """)
+    assert helper.sendspin_requirement(pyproject) == "sendspin==9.1.0"
+    assert helper.sendspin_requirement("'sendspin ~= 9.2'") == "sendspin~=9.2"
+    assert helper.sendspin_requirement('name = "sendspin-frame"') is None
+
+
+def test_manager_sendspin_updates():
+    m = UpdateManager(UpdatesConfig(), ["true"])
+    assert m.sendspin_count() is None
+    m.report = Report.from_dict({
+        "system": {"packages": [{"name": "a"}]}, "python": {"packages": []}, "app": {"behind": 0},
+        "sendspin": {"packages": [
+            {"name": "aiosendspin", "installed": "10.2.2", "latest": "12.1.0"},
+            {"name": "sendspin", "installed": "9.1.0", "latest": "9.1.0"}],
+            "required": "sendspin==9.1.0", "latest_required": "sendspin==9.2.0"},
+    })
+    assert m.sendspin_count() == 1
+    attrs = m.sendspin_attributes()
+    assert attrs["packages"] == ["aiosendspin 10.2.2 -> 12.1.0"]
+    assert attrs["installed"] == {"aiosendspin": "10.2.2", "sendspin": "9.1.0"}
+    assert (attrs["installed_version"], attrs["latest_version"]) == ("9.1.0", "9.1.0")
+    assert attrs["pin_update_available"] is True
+    # Only with the system stats, like the system packages.
+    assert m.screen_notice() is None
+    assert m.screen_summary() == "Updates: sendspin 1  ·  system 1"
+    # A failed check of that part: unknown, not 0.
+    m.report = Report.from_dict({"python": {"packages": []}})
+    assert m.sendspin_count() is None and m.sendspin_attributes()["packages"] == []
+
+
+def test_sendspin_updates_entity():
+    m = UpdateManager(UpdatesConfig(), ["true"])
+    by_key = {e.key: e for e in make_update_entities(m)}
+    e = by_key["sendspin_updates"]
+    b = MqttBridge(MqttConfig(host="x"), "TV", list(by_key.values()))
+    p = json.loads(b.discovery_payload(e))
+    assert p["name"] == "Sendspin updates" and p["unit_of_measurement"] == "packages"
+    assert p["state_topic"] == "sendspin_frame/tv/sendspin_updates"
+    assert e.state_payload() is None  # unknown before the first check
+
+
+def test_check_sendspin_spots_missing_hooks(monkeypatch, caplog):
+    from sendspin_frame import daemon
+
+    assert daemon.check_sendspin()  # the installed sendspin has everything
+    monkeypatch.setattr(daemon, "SENDSPIN_HOOKS", ("_create_client", "_gone_in_a_new_release"))
+    with caplog.at_level("ERROR"):
+        assert not daemon.check_sendspin()
+    assert "_gone_in_a_new_release" in caplog.text and "sendspin==" in caplog.text

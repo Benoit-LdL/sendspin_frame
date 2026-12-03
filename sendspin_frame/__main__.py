@@ -31,13 +31,14 @@ def main() -> int:
     from sendspin.daemon import daemon as daemon_mod
 
     from .config import load_config
-    from .daemon import FrameDaemon, FrameRuntime
+    from .daemon import FrameDaemon, FrameRuntime, check_sendspin
     from .syncstats import tracker as sync_tracker
 
     cfg = load_config(ours.frame_config)
     if ours.frame_device:
         cfg.display.device = ours.frame_device
 
+    check_sendspin()  # sendspin isn't pinned: say which one runs, and if it still fits
     FrameDaemon.runtime = FrameRuntime(cfg)
     daemon_mod.SendspinDaemon = FrameDaemon  # picked up by `sendspin daemon` at run time
     sync_tracker.install()  # sync numbers for the stats overlay

@@ -1,8 +1,8 @@
 """Update checks and updates, driven from Home Assistant (see mqtt.py for the entities).
 
 On the screen (`updates.show_on_screen`), in the top-left corner: a line when a newer
-sendspin-frame is available (with the system stats: all the update counts), and while an update
-runs, its output as it comes (`updates.show_progress`).
+sendspin-frame is available (with the system stats: all the update counts, the Sendspin
+packages included), and while an update runs, its output as it comes (`updates.show_progress`).
 
 All the privileged work happens in the root helper (update_helper.py, run through sudo). This
 side runs the checks on a schedule, keeps the last report, starts updates when a button is
@@ -65,6 +65,10 @@ class Report:
     reboot_required: bool = False
     python: list[dict[str, Any]] | None = None
     app: dict[str, Any] | None = None  # installed, latest, behind, latest_change; None = n/a
+    # The Sendspin packages (sendspin, aiosendspin, ...): every installed one with its newest
+    # release, plus how sendspin-frame pins sendspin (`required`, and `latest_required` in the
+    # newest sendspin-frame). None = unknown.
+    sendspin: dict[str, Any] | None = None
     errors: list[str] = field(default_factory=list)
 
     @classmethod
@@ -75,6 +79,7 @@ class Report:
             reboot_required=bool((system or {}).get("reboot_required")),
             python=None if python is None else list(python.get("packages") or []),
             app=data.get("app") or None,
+            sendspin=data.get("sendspin") or None,
             errors=[str(e) for e in data.get("errors") or []],
         )
 
@@ -85,6 +90,19 @@ class Report:
     @property
     def system_count(self) -> int | None:
         return None if self.system is None else len(self.system)
+
+    @property
+    def sendspin_outdated(self) -> list[dict[str, Any]] | None:
+        """The Sendspin packages with a newer release (None = unknown)."""
+        if self.sendspin is None:
+            return None
+        return [p for p in self.sendspin.get("packages") or []
+                if p.get("latest") and p.get("latest") != p.get("installed")]
+
+    @property
+    def sendspin_count(self) -> int | None:
+        outdated = self.sendspin_outdated
+        return None if outdated is None else len(outdated)
 
     @property
     def app_count(self) -> int | None:
@@ -147,6 +165,29 @@ class UpdateManager:
             "last_check": self.last_check_iso(),
         }
 
+    def sendspin_count(self) -> int | None:
+        return self.report.sendspin_count if self.report else None
+
+    def sendspin_attributes(self) -> dict[str, Any]:
+        r = self.report
+        info = (r.sendspin if r else None) or {}
+        pkgs = info.get("packages") or []
+        main = next((p for p in pkgs if p.get("name", "").lower() == "sendspin"), {})
+        required, latest_required = info.get("required"), info.get("latest_required")
+        return {
+            "packages": [_fmt(p) for p in (r.sendspin_outdated or [])] if r else [],
+            "installed": {p["name"]: p.get("installed") for p in pkgs if p.get("name")},
+            "installed_version": main.get("installed"),
+            "latest_version": main.get("latest"),
+            # The sendspin requirement of sendspin-frame (installed, and newest on GitHub).
+            # "Update sendspin-frame" installs the newest sendspin that it allows.
+            "required_by_sendspin_frame": required,
+            "required_by_latest_sendspin_frame": latest_required,
+            "pin_update_available": bool(required and latest_required
+                                         and required != latest_required),
+            "last_check": self.last_check_iso(),
+        }
+
     def status_text(self) -> str:
         return STATUS_TEXT[self.status]
 
@@ -164,7 +205,8 @@ class UpdateManager:
 
     def screen_summary(self, include_system: bool = True) -> str | None:
         """The updates line under the system stats: every update that is available (None =
-        none), or with `include_system` False only sendspin-frame."""
+        none), or with `include_system` False only sendspin-frame (the Sendspin packages and
+        the system packages then only show with the stats)."""
         if self.status == "updating_all" and include_system:
             return "Updating system packages and sendspin-frame…"
         if self.status in ("updating_app", "updating_all"):
@@ -178,6 +220,8 @@ class UpdateManager:
         parts = []
         if r.app_count:
             parts.append(f"sendspin-frame {r.app_count}")
+        if include_system and r.sendspin_count:
+            parts.append(f"sendspin {r.sendspin_count}")
         if include_system and r.system_count:
             parts.append(f"system {r.system_count}")
         return "Updates: " + "  ·  ".join(parts) if parts else None
@@ -257,10 +301,13 @@ class UpdateManager:
             for e in self.report.errors:
                 logger.warning("Updates: check: %s", e)
             r = self.report
-            logger.info("Updates: %s system package(s), %s Python package(s), app %s",
+            logger.info("Updates: %s system package(s), %s Python package(s), app %s, "
+                        "Sendspin: %s",
                         "?" if r.system is None else r.system_count,
                         "?" if r.python is None else len(r.python),
-                        f"{r.app_behind} commit(s) behind" if r.app else "n/a")
+                        f"{r.app_behind} commit(s) behind" if r.app else "n/a",
+                        "?" if r.sendspin_outdated is None
+                        else ", ".join(_fmt(p) for p in r.sendspin_outdated) or "up to date")
             self._set_status("idle")
             return True
 

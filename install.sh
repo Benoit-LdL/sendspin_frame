@@ -59,7 +59,8 @@ tar -C "$SRC_DIR" --exclude=.git --exclude=.venv --exclude=__pycache__ --exclude
 # sendspin needs Python >= 3.12; uv downloads one if the system Python is older (Bookworm).
 export UV_PYTHON_INSTALL_DIR="$APP_DIR/python"
 uv venv --quiet --allow-existing --python ">=3.12" "$APP_DIR/.venv"
-# --upgrade: also move the dependencies to their newest allowed versions (sendspin stays pinned).
+# --upgrade: also move the dependencies to their newest allowed versions, sendspin included
+# (its own libraries, such as aiosendspin, follow what that sendspin release asks for).
 uv pip install --quiet --upgrade --python "$APP_DIR/.venv/bin/python" "$APP_DIR"
 
 if [[ ! -f "$FONT_DIR/Inter-Regular.ttf" ]]; then

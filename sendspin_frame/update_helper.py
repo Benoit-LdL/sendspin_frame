@@ -7,8 +7,10 @@ sudoers rule that lets the service user run exactly that command as root, see
 
 Actions:
     check     apt-get update, then print a JSON report (stdout) of what can be updated:
-              Raspberry Pi OS packages, Python packages in the venv, and sendspin-frame itself
-              (new commits on the branch it was installed from).
+              Raspberry Pi OS packages, Python packages in the venv, sendspin-frame itself
+              (new commits on the branch it was installed from), and the Sendspin packages
+              (sendspin, aiosendspin, ...: newer releases on PyPI, reported on their own,
+              see `check_sendspin`).
     system    apt-get full-upgrade + autoremove.
     app       Fetch the newest sendspin-frame into /usr/local/src/sendspin-frame and run its
               install.sh (which upgrades the Python packages and restarts the service). Without
@@ -38,7 +40,7 @@ import shutil
 import subprocess
 import sys
 import time
-from importlib.metadata import PackageNotFoundError, requires
+from importlib.metadata import PackageNotFoundError, distributions, requires
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,15 @@ REBOOT_REQUIRED = Path("/var/run/reboot-required")
 DIST_NAME = "sendspin-frame"
 # Don't fail on another apt process: wait up to this long for its lock.
 APT_LOCK_WAIT_S = 600
+
+# The Sendspin packages: the audio player everything relies on, and its protocol libraries.
+# Reported on their own ("Sendspin updates") and left out of the Python package count. sendspin
+# itself moves with every "Update sendspin-frame"; its libraries follow what the installed
+# sendspin asks for (aiosendspin~=10.2.2 for 9.1.0), so they may show newer releases that
+# only a newer sendspin will bring.
+SENDSPIN_PREFIXES = ("sendspin", "aiosendspin")
+# The sendspin requirement in a pyproject.toml: "sendspin==9.1.0" (any operator).
+_SENDSPIN_REQ_RE = re.compile(r"""["'](sendspin\s*(?:===|[=<>~!]=?)[^"';,]*)""")
 
 # `apt-get -s full-upgrade` lines: "Inst libc6 [2.36-9] (2.36-9+deb12u4 Debian:12.4 [arm64])".
 # New dependencies have no "[old]" part.
@@ -97,14 +108,42 @@ def exact_pins(requirements: list[str] | None) -> set[str]:
     return pins
 
 
+def normalize(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def is_sendspin_package(name: str) -> bool:
+    n = normalize(name)
+    return n != DIST_NAME and n.startswith(SENDSPIN_PREFIXES)
+
+
 def outdated_python_packages(listing: list[dict[str, Any]], pinned: set[str]) -> list[dict]:
-    """Keep what `uv pip install --upgrade` would actually change (not pins, not ourselves)."""
+    """Keep what `uv pip install --upgrade` would actually change (not pins, not ourselves, not
+    the Sendspin packages: see `sendspin_packages`)."""
     skip = pinned | {DIST_NAME}
     return [
         {"name": p["name"], "installed": p.get("version"), "latest": p.get("latest_version")}
         for p in listing
-        if p.get("name", "").lower().replace("_", "-") not in skip
+        if normalize(p.get("name", "")) not in skip and not is_sendspin_package(p.get("name", ""))
     ]
+
+
+def sendspin_packages(installed: dict[str, str],
+                      listing: list[dict[str, Any]]) -> list[dict[str, str | None]]:
+    """Every installed Sendspin package with its newest release (`installed`: name -> version;
+    `listing`: `uv pip list --outdated`, so a package missing there is up to date)."""
+    newest = {normalize(p.get("name", "")): p.get("latest_version") for p in listing}
+    return [
+        {"name": name, "installed": ver, "latest": newest.get(normalize(name)) or ver}
+        for name, ver in sorted(installed.items(), key=lambda kv: normalize(kv[0]))
+        if is_sendspin_package(name)
+    ]
+
+
+def sendspin_requirement(text: str) -> str | None:
+    """The sendspin requirement in a pyproject.toml ("sendspin==9.1.0"), or None."""
+    m = _SENDSPIN_REQ_RE.search(text)
+    return re.sub(r"\s+", "", m.group(1)) if m else None
 
 
 def parse_update_conf(text: str) -> dict[str, str]:
@@ -139,14 +178,40 @@ def check_system() -> dict[str, Any]:
     return {"packages": parse_apt_simulation(out), "reboot_required": REBOOT_REQUIRED.exists()}
 
 
-def check_python() -> dict[str, Any]:
+def outdated_listing() -> list[dict[str, Any]]:
     out = run([uv_path(), "pip", "list", "--outdated", "--format", "json",
                "--python", str(VENV_PYTHON)], capture=True).stdout
+    return json.loads(out or "[]")
+
+
+def check_python(listing: list[dict[str, Any]]) -> dict[str, Any]:
     try:
         pinned = exact_pins(requires(DIST_NAME))
     except PackageNotFoundError:
         pinned = set()
-    return {"packages": outdated_python_packages(json.loads(out or "[]"), pinned)}
+    return {"packages": outdated_python_packages(listing, pinned)}
+
+
+def check_sendspin(listing: list[dict[str, Any]], conf: dict[str, str]) -> dict[str, Any]:
+    """The Sendspin packages: installed and newest versions, how sendspin-frame pins sendspin
+    now, and how the newest sendspin-frame on the update branch pins it (a newer pin there is
+    what "Update sendspin-frame" would install)."""
+    installed = {d.metadata["Name"]: d.version for d in distributions() if d.metadata["Name"]}
+    try:
+        required = next((r.split(";")[0].replace(" ", "") for r in requires(DIST_NAME) or []
+                         if normalize(re.split(r"[\s=<>~!;\[]", r, maxsplit=1)[0]) == "sendspin"),
+                        None)
+    except PackageNotFoundError:
+        required = None
+    latest_required = None
+    if conf.get("ORIGIN") and (SRC_DIR / ".git").is_dir():
+        branch = conf.get("BRANCH") or "main"
+        try:
+            latest_required = sendspin_requirement(git("show", f"origin/{branch}:pyproject.toml"))
+        except subprocess.CalledProcessError:
+            pass
+    return {"packages": sendspin_packages(installed, listing), "required": required,
+            "latest_required": latest_required}
 
 
 def git(*args: str, capture: bool = True) -> str:
@@ -186,10 +251,24 @@ def check_app(conf: dict[str, str]) -> dict[str, Any] | None:
 
 
 def check() -> dict[str, Any]:
-    report: dict[str, Any] = {"system": None, "python": None, "app": None, "errors": []}
+    report: dict[str, Any] = {"system": None, "python": None, "app": None, "sendspin": None,
+                              "errors": []}
     conf = read_update_conf()
-    for key, fn in (("system", check_system), ("python", check_python),
-                    ("app", lambda: check_app(conf))):
+    listing: list[dict[str, Any]] | None = None
+
+    def python() -> dict[str, Any]:
+        nonlocal listing
+        listing = outdated_listing()
+        return check_python(listing)
+
+    def sendspin() -> dict[str, Any] | None:
+        # After "app": that one fetches the newest sendspin-frame, for its sendspin pin.
+        if listing is None:
+            raise ValueError("no package listing (see the python error)")
+        return check_sendspin(listing, conf)
+
+    for key, fn in (("system", check_system), ("python", python),
+                    ("app", lambda: check_app(conf)), ("sendspin", sendspin)):
         try:
             report[key] = fn()
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:

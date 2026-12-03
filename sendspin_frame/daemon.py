@@ -30,6 +30,10 @@ from .syncstats import tracker as sync_tracker
 logger = logging.getLogger(__name__)
 
 ARTWORK_URL_FALLBACK_S = 3.0
+# The sendspin release sendspin-frame was last tested with (it's not pinned, see pyproject).
+TESTED_SENDSPIN = "9.1.0"
+# What FrameDaemon overrides or uses in the upstream daemon.
+SENDSPIN_HOOKS = ("_create_client", "_attach_client", "_show_pairing_code")
 SYNC_STATS_INTERVAL_S = 2.0
 # Forget a pairing code that was never cleared (pairing abandoned), as the screen does.
 PAIRING_TIMEOUT_S = 300
@@ -402,6 +406,31 @@ class FrameRuntime:
         if self._art_received_at < started and url == self._art_url and data:
             logger.info("Using artwork from URL (server sent no artwork image)")
             self.screen.send("artwork", data)
+
+
+def check_sendspin() -> bool:
+    """Log the sendspin version, and loudly when a release no longer has what we hook into
+    (the audio would still play, but the screen would stay empty or the player act up)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        installed = version("sendspin")
+    except PackageNotFoundError:
+        installed = "?"
+    missing = [n for n in SENDSPIN_HOOKS if not hasattr(daemon_mod.SendspinDaemon, n)]
+    if missing:
+        logger.error("sendspin %s no longer has %s, which sendspin-frame needs (last tested "
+                     "with %s): the screen may not work. Install that version with: "
+                     "uv pip install --python /opt/sendspin-frame/.venv/bin/python "
+                     "sendspin==%s", installed, ", ".join(missing), TESTED_SENDSPIN,
+                     TESTED_SENDSPIN)
+        return False
+    if installed != TESTED_SENDSPIN:
+        logger.info("sendspin %s (sendspin-frame was last tested with %s)", installed,
+                    TESTED_SENDSPIN)
+    else:
+        logger.info("sendspin %s", installed)
+    return True
 
 
 class FrameDaemon(daemon_mod.SendspinDaemon):

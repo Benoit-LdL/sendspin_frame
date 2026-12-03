@@ -16,7 +16,7 @@ A Raspberry Pi Zero 2 W on **Raspberry Pi OS Lite** (no desktop) that:
 | Decision | Why |
 |---|---|
 | One Python process: the **upstream `sendspin daemon`** with the metadata and artwork roles added | Reuses the official, tested audio and sync code. A second "display-only" client probably wouldn't be tied to the same player/group in MA. |
-| Hooks into upstream by **subclassing `SendspinDaemon`** and swapping the class in `sendspin.daemon.daemon` before calling `sendspin.cli.main()` | Every `sendspin daemon` CLI option keeps working. `sendspin` is **pinned to 9.1.0** because this depends on its internals (`_create_client`, `_attach_client`). |
+| Hooks into upstream by **subclassing `SendspinDaemon`** and swapping the class in `sendspin.daemon.daemon` before calling `sendspin.cli.main()` | Every `sendspin daemon` CLI option keeps working. `sendspin` was pinned to 9.1.0 because this depends on its internals (`_create_client`, `_attach_client`); since 2026-12-03 it's `>=9.1.0` (newest on every update), with `daemon.check_sendspin()` logging the version and any missing hook at start-up. |
 | Draws **straight to `/dev/fb0` with Pillow + numpy** (no X, Wayland, SDL or browser) | Snappy on Pi OS Lite and light on the Pi Zero's 512 MB RAM. |
 | Photo Frames read **natively** via `GET <frame-url>/image` | Public endpoint. It returns the current photo plus `Expires`, `X-Photo-Timestamp` and `X-Photo-Place` headers, and the server decides the rotation. That's what the app's own JS page does, minus the browser. |
 | Cover art from Sendspin's **artwork role** (JPEG at screen size), with `artwork_url` HTTP fallback after 3 s | No extra requests or scaling. The fallback covers servers that don't push images. |
@@ -114,8 +114,8 @@ docs/screenshots/            README screenshots
   can't kill dpkg. install.sh writes `/etc/sendspin-frame/update.conf` (ORIGIN / BRANCH /
   COMMIT of the checkout it ran from); the helper keeps its own clone in
   `/usr/local/src/sendspin-frame`. install.sh now runs `uv pip install --upgrade`, so
-  dependencies move within the pyproject constraints (sendspin stays pinned, but its own
-  dependencies such as aiosendspin may move). **Not yet tested on the Pi.**
+  dependencies move within the pyproject constraints (sendspin too, since it's no longer
+  pinned; its own dependencies such as aiosendspin follow what that sendspin asks for). **Not yet tested on the Pi.**
 - Top-left corner reworked (2026-11-26): the top-right update popup is gone; the corner now
   stacks dark pills (system stats; then `UpdateManager.screen_notice()` without stats, or
   `screen_summary()` with every update count when the stats are on) and, while an update runs,

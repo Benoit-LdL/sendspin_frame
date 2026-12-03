@@ -10,7 +10,8 @@ Creates a device with:
   - diagnostic sensors, refreshed every `mqtt.stats_interval` seconds: CPU temperature, CPU
     frequency, CPU use, RAM use, free memory, uptime (when the Pi started), loop time, reset
     reason, IP address, MAC address, WiFi signal
-  - with [updates]: "System package updates" and "sendspin-frame updates" counters, an
+  - with [updates]: "System package updates", "sendspin-frame updates" and "Sendspin updates"
+    (sendspin, aiosendspin, ...: the audio player, see update_helper.py) counters, an
     "Update status" sensor, and "Check for updates" / "Update system packages" /
     "Update sendspin-frame" buttons (see updates.py)
 The select, switch and text states are published as retained messages, so the choices survive
@@ -185,6 +186,8 @@ def make_update_entities(updates: Any) -> list[Entity]:
                get=updates.system_count, attributes=updates.system_attributes, extra=count),
         Entity("app_updates", "sensor", "sendspin-frame updates", "mdi:update",
                get=updates.app_count, attributes=updates.app_attributes, extra=count),
+        Entity("sendspin_updates", "sensor", "Sendspin updates", "mdi:speaker-wireless",
+               get=updates.sendspin_count, attributes=updates.sendspin_attributes, extra=count),
         Entity("update_status", "sensor", "Update status", "mdi:progress-download",
                get=updates.status_text, attributes=updates.status_attributes,
                extra={"entity_category": "diagnostic"}),

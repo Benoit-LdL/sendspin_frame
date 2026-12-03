@@ -97,8 +97,9 @@ discovery_prefix = "homeassistant"
 stats_interval = 30
 
 [updates]
-# Updates from Home Assistant (needs [mqtt]): the device gets "System package updates" and
-# "sendspin-frame updates" counters, an "Update status" sensor and four buttons: "Check for
+# Updates from Home Assistant (needs [mqtt]): the device gets "System package updates",
+# "sendspin-frame updates" and "Sendspin updates" (newer releases of sendspin / aiosendspin;
+# "Update sendspin-frame" installs the newest sendspin) counters, an "Update status" sensor and four buttons: "Check for
 # updates", "Update system packages" (apt full-upgrade), "Update sendspin-frame" (fetches
 # the newest code from the git origin it was installed from, re-runs install.sh, which also
 # upgrades the Python packages, and restarts) and "Update all" (both, system first). The buttons run through a small root helper
@@ -106,7 +107,8 @@ stats_interval = 30
 enabled = true
 # Show updates in the top-left corner of the screen: "Updates: sendspin-frame 3" whenever
 # sendspin-frame has updates, with or without the system stats (this one also works without
-# [mqtt]); with the system stats on, the system packages too ("... · system 12").
+# [mqtt]); with the system stats on, the Sendspin and system packages too
+# ("... · sendspin 1 · system 12").
 show_on_screen = true
 # While an update runs (the buttons in Home Assistant), show its output live, console-style,
 # in the top-left corner (under the system stats when they're on).

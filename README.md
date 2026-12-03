@@ -217,7 +217,15 @@ The same device also gets (switch off with `updates.enabled = false`):
 - **sendspin-frame updates**: how many things the *Update sendspin-frame* button would change:
   the Python packages in the app's venv that have a newer allowed version, plus one when there
   are new commits on the branch you installed from. The attributes list the packages, the
-  installed and latest commit, and the latest commit message.
+  installed and latest commit, and the latest commit message. The Sendspin packages are not
+  counted here (see the next sensor).
+- **Sendspin updates**: how many of the Sendspin packages (`sendspin`, the audio player at the
+  heart of all this, and its protocol libraries `aiosendspin`, `aiosendspin-mpris`) have a
+  newer release on PyPI. *Update sendspin-frame* installs the newest `sendspin`. The libraries
+  follow what that `sendspin` release asks for (`sendspin` 9.1.0 wants `aiosendspin` 10.2.x),
+  so a newer library shows here until a `sendspin` release moves to it. The attributes list
+  the installed and latest versions, and the `sendspin` requirement of the installed
+  sendspin-frame and of the newest one on GitHub.
 - **Update status** (diagnostic): *Idle*, *Checking*, *Updating ...* or *Failed*, with the time
   of the last check and the error if there was one.
 - Buttons **Check for updates**, **Update system packages** (`apt-get full-upgrade` and
@@ -232,8 +240,8 @@ stays readable on bright photos:
 - Whenever sendspin-frame has updates (new commits or newer Python packages, the same count as
   the sensor), a line says so (*Updates: sendspin-frame 3*), with or without the system stats.
   This one also works without `[mqtt]`.
-- With the system stats on, that line also counts the system packages
-  (*Updates: sendspin-frame 3 · system 12*), under the stats.
+- With the system stats on, that line also counts the Sendspin packages and the system
+  packages (*Updates: sendspin-frame 3 · sendspin 1 · system 12*), under the stats.
 - While an update runs (any of the update buttons), its output live, console-style: the last few lines of
   apt or install.sh, under the stats. It stays 30 s after a successful update and 5 minutes
   after a failed one (with the error). An *Update sendspin-frame* ends with the service
@@ -242,7 +250,7 @@ stays readable on bright photos:
 `updates.show_on_screen = false` switches all of this off; `updates.show_progress = false` only
 the live output.
 
-Checks run shortly after start and then every `updates.check_hours` (default 6). Put the two
+Checks run shortly after start and then every `updates.check_hours` (default 6). Put the
 counters on a dashboard, or use them in an automation that sends a notification. For
 automations, the state goes to `unknown` until the first check after a start.
 
@@ -354,8 +362,12 @@ bin/             sendspin-frame-update wrapper and sendspin-frame-debloat (both 
 install.sh       Raspberry Pi installer
 ```
 
-`sendspin` is pinned to an exact version, because sendspin-frame extends its daemon class. To
-upgrade, bump the pin and run the end-to-end test.
+`sendspin` is not pinned: an install or *Update sendspin-frame* takes its newest release.
+sendspin-frame extends its daemon class and reads some of its internals, so a new release can
+break the screen or the sync stats (the audio itself is upstream's code). At start-up the log
+says which sendspin runs, and logs an error, with the command to go back to the tested
+version, when a hook sendspin-frame needs is gone. The last tested version is
+`TESTED_SENDSPIN` in `sendspin_frame/daemon.py`.
 
 ## Credits
 
