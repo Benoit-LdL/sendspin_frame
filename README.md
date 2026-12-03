@@ -180,10 +180,15 @@ services → MQTT**, with:
   wired connection) in the top-left corner.
 - **Photo Frames URL** (under *Configuration*): the slideshow's public Photo Frames link. A new
   URL takes effect straight away, no restart needed; clear it to turn the slideshow off.
+- **Audio buffer** (under *Configuration*, in kB): how much audio Music Assistant may send
+  ahead (see *WiFi* below; 0 = sendspin's own 32 MB). The size is part of the player's
+  greeting to Music Assistant, so a change restarts sendspin-frame (the music on this player
+  stops for about 10 seconds).
 
-These three are kept across restarts and can be used in automations, for example the slideshow only
-during the evening. `now_playing.screen`, `display.show_stats` and `photos.url` in the config are
-the defaults until the first change in Home Assistant; after that, Home Assistant's value wins.
+These four are kept across restarts and can be used in automations, for example the slideshow
+only during the evening. `now_playing.screen`, `display.show_stats`, `photos.url` and
+`sendspin.buffer_kb` in the config are the defaults until the first change in Home Assistant;
+after that, Home Assistant's value wins.
 
 What's playing, as on a Sendspin ESPHome speaker (so the same dashboard card works for both):
 - **Track title**, **Artist** and **Album**: as Music Assistant sends them, so for a radio
@@ -301,7 +306,8 @@ When the link is full, everything waits in line behind the downloads: the clock-
 (sync errors, resyncs), a pause from Home Assistant (takes effect late), and the audio itself
 (underruns). So sendspin-frame keeps its own traffic small:
 
-- **The audio buffer is capped** (`sendspin.buffer_kb`, default 1536 kB, about 6-9 s). sendspin
+- **The audio buffer is capped** (`sendspin.buffer_kb` or the *Audio buffer* setting in Home
+  Assistant; default 1536 kB, about 6-9 s). sendspin
   itself tells Music Assistant it can buffer 32 MB. Music Assistant then sends ~30 s of audio
   at every track start, as fast as the network goes, and on a Pi Zero that blocks the WiFi
   for 10-25 s. With a good connection you can raise it (more margin for WiFi hiccups); 0 =

@@ -1,10 +1,12 @@
 """Rate-limited downloads, held-back photo downloads and the audio buffer cap (WiFi-friendly)."""
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
 import aiohttp
+import pytest
 from aiohttp import web
 
 from sendspin_frame import netlimit
@@ -89,14 +91,15 @@ def test_buffer_cap_in_client_hello(monkeypatch):
     monkeypatch.setattr(daemon.daemon_mod.SendspinDaemon, "_create_client",
                         lambda self: daemon.daemon_mod.SendspinClient(player_support=support,
                                                                       roles=[]))
-    cfg = FrameConfig()
-    monkeypatch.setattr(daemon.FrameDaemon, "runtime",
-                        SimpleNamespace(cfg=cfg, artwork_size=600), raising=False)
+    rt = SimpleNamespace(cfg=FrameConfig(), artwork_size=600, buffer_kb=1536,
+                         client_created=False)
+    monkeypatch.setattr(daemon.FrameDaemon, "runtime", rt, raising=False)
     d = daemon.FrameDaemon.__new__(daemon.FrameDaemon)
     assert d._create_client() == "client"
+    assert rt.client_created
     assert captured["player_support"].buffer_capacity == 1536 * 1024
     assert captured["player_support"].supported_formats == [fmt]
-    cfg.sendspin.buffer_kb = 0  # sendspin's own value
+    rt.buffer_kb = 0  # sendspin's own value
     d._create_client()
     assert captured["player_support"].buffer_capacity == 32_000_000
 
@@ -113,3 +116,65 @@ def test_photo_hold_rules():
     assert rt._photo_hold() > 0  # the photo isn't visible
     rt._music_screen = "photos"
     assert rt._photo_hold() == 0  # slideshow during music
+
+
+def test_audio_buffer_entity_and_restart(tmp_path, monkeypatch):
+    from sendspin_frame import daemon
+    from sendspin_frame.config import MqttConfig
+    from sendspin_frame.mqtt import MqttBridge, make_buffer_entity
+
+    rt = daemon.FrameRuntime(FrameConfig())
+    rt.state_dir = tmp_path
+    e = make_buffer_entity(lambda: rt.buffer_kb, rt.set_buffer_kb)
+    p = json.loads(MqttBridge(MqttConfig(host="x"), "TV", [e]).discovery_payload(e))
+    assert p["command_topic"] == "sendspin_frame/tv/audio_buffer/set"
+    assert (p["min"], p["max"], p["step"], p["unit_of_measurement"]) == (0, 32768, 256, "kB")
+    assert e.restorable and e.state_payload() == "1536"
+    assert e.parse("3072.0") == 3072
+    with pytest.raises(ValueError):
+        e.parse("lots")
+
+    kills = []
+    monkeypatch.setattr(daemon.os, "kill", lambda *a: kills.append(a))
+
+    async def go():
+        # Before the player connected (e.g. restored from MQTT at start-up): no restart.
+        e.set(2048)
+        assert rt.buffer_kb == 2048 and not rt.planned_restart
+        assert (tmp_path / daemon.BUFFER_FILE).read_text().strip() == "2048"
+        # Once connected, a change restarts sendspin-frame (after a short delay).
+        rt.client_created = True
+        e.set(2048)  # unchanged: nothing
+        assert not rt.planned_restart
+        e.set(4096)
+        assert rt.planned_restart
+        await asyncio.sleep(daemon.RESTART_DELAY_S + 0.2)
+        assert kills and kills[0][1] == daemon.signal.SIGTERM
+
+    asyncio.run(go())
+    # The next start picks up the saved value.
+    rt2 = daemon.FrameRuntime(FrameConfig())
+    rt2.state_dir = tmp_path
+    rt2._load_buffer_kb()
+    assert rt2.buffer_kb == 4096
+
+
+def test_planned_restart_exit_code(monkeypatch):
+    from sendspin_frame import daemon
+
+    async def upstream_run(self):
+        return 0
+
+    async def nothing(*_a):
+        return None
+
+    rt = daemon.FrameRuntime(FrameConfig())
+    monkeypatch.setattr(rt, "start", nothing)
+    monkeypatch.setattr(rt, "stop", nothing)
+    monkeypatch.setattr(daemon.daemon_mod.SendspinDaemon, "run", upstream_run)
+    monkeypatch.setattr(daemon.FrameDaemon, "runtime", rt, raising=False)
+    d = daemon.FrameDaemon.__new__(daemon.FrameDaemon)
+    d._args = SimpleNamespace(settings=None)
+    assert asyncio.run(d.run()) == 0
+    rt.planned_restart = True
+    assert asyncio.run(d.run()) == daemon.RESTART_EXIT_CODE

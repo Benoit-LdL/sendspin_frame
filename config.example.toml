@@ -23,6 +23,7 @@ extra_args = []
 # every track start pushes ~30 s of audio as fast as the network goes, which floods a Pi
 # Zero's WiFi for 10-25 s (pause takes effect late, sync errors). 1536 kB is ~6-9 s of
 # audio: enough to ride out short WiFi hiccups. Raise it on a good connection; 0 = 32 MB.
+# Also the "Audio buffer" setting in Home Assistant (with [mqtt]), whose value then wins.
 buffer_kb = 1536
 
 [display]

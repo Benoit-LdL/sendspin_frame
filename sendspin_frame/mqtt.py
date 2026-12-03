@@ -4,6 +4,8 @@ Creates a device with:
   - a "Screen during music" select (Cover art / Photo slideshow)
   - a "System stats on screen" switch (CPU / RAM / temperature overlay)
   - a "Photo Frames URL" text (the slideshow's public Photo Frames link)
+  - an "Audio buffer" number (kB Music Assistant may send ahead; changing it restarts the
+    player, see FrameRuntime.set_buffer_kb)
   - "Track title", "Artist", "Album" and "Sendspin pairing code" sensors, as Sendspin's ESPHome
     players have them
   - a "Restart" button (reboots the Pi, through the root helper of updates.py)
@@ -51,7 +53,8 @@ PRESS = "PRESS"
 class Entity:
     """One Home Assistant entity, with the mapping between our values and MQTT payloads.
 
-    select / switch: `to_payload`, `get` and `set`; text: `get` and `set` (free text). Their state is restored from the broker.
+    select / switch: `to_payload`, `get` and `set`; text: `get` and `set` (free text); number:
+    `get` and `set` (an int). Their state is restored from the broker.
     sensor: `get` (None = unknown: nothing published, or "None" with `publish_none`, which
     Home Assistant shows as unknown) and optionally `attributes`.
     button: `press`.
@@ -72,7 +75,8 @@ class Entity:
 
     @property
     def restorable(self) -> bool:
-        return self.set is not None and (bool(self.to_payload) or self.component == "text")
+        return self.set is not None and (bool(self.to_payload)
+                                         or self.component in ("text", "number"))
 
     @property
     def has_command(self) -> bool:
@@ -81,6 +85,8 @@ class Entity:
     def parse(self, payload: str) -> Any:
         if self.component == "text":
             return payload.strip()
+        if self.component == "number":
+            return int(float(payload))  # ValueError on garbage, like an unknown option
         for value, text in self.to_payload.items():
             if payload == text or (isinstance(value, str) and payload.lower() == value):
                 return value
@@ -123,6 +129,14 @@ def make_entities(get_music_screen: Callable[[], str], set_music_screen: Callabl
                get=get_photos_url, set=set_photos_url,
                extra={"entity_category": "config", "max": 255}),
     ]
+
+
+def make_buffer_entity(get: Callable[[], int], set_: Callable[[int], None]) -> Entity:
+    """How much audio (kB) Music Assistant may send ahead (sendspin.buffer_kb); 0 = sendspin's
+    own 32 MB."""
+    return Entity("audio_buffer", "number", "Audio buffer", "mdi:tray-full", get=get, set=set_,
+                  extra={"entity_category": "config", "unit_of_measurement": "kB",
+                         "min": 0, "max": 32768, "step": 256, "mode": "box"})
 
 
 def make_media_entities(get: Callable[[str], str | None]) -> list[Entity]:
