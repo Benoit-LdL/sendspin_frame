@@ -27,7 +27,7 @@ SETTLE_S = 0.25
 # Stop showing a pairing code that was never cleared (pairing abandoned).
 PAIRING_TIMEOUT_S = 300
 # How often the CPU / RAM / temperature overlay is refreshed.
-STATS_INTERVAL_S = 5.0
+STATS_INTERVAL_S = 2.0
 # Frame rate of the scrolling "now playing" popup on the photo screen. A rotated display
 # rewrites the whole screen for every update, so it scrolls in fewer, bigger steps.
 POPUP_FPS = 20
@@ -115,9 +115,10 @@ class Engine(threading.Thread):
         # Top-left corner overlay: system stats, updates line, live view of a running update.
         self._stats = StatsReader()
         self._stats_items: tuple[tuple[str, str], ...] = ()  # (icon, value)
+        self._sync_rows: tuple[str, ...] = ()  # Sendspin sync numbers, under the stats
         self._stats_on = False
         self._stats_next = 0.0
-        self._corner: tuple = (None, None, None)  # (stats, updates line, console) shown
+        self._corner: tuple = (None, (), None, None)  # (stats, sync, updates line, console)
         self._corner_bg: Image.Image | None = None  # the corner without the overlay
         self._corner_dirty = False  # content changed since the corner was last drawn
         # "Now playing" popup next to the status badge, on the photo screen during music.
@@ -249,6 +250,8 @@ class Engine(threading.Thread):
         want = snap.show_stats
         if want and (not self._stats_on or now >= self._stats_next):
             self._stats_items = self._stats.read().items()
+            sync = self.state.sync
+            self._sync_rows = tuple(sync.lines()) if sync is not None else ()
             self._stats_next = now + STATS_INTERVAL_S
         self._stats_on = want
         console = snap.update_console
@@ -258,7 +261,8 @@ class Engine(threading.Thread):
             line = snap.update_summary  # with the stats: every available update
         else:
             line = snap.update_notice  # only sendspin-frame's updates
-        content = (self._stats_items if want else None, line, console)
+        content = (self._stats_items if want else None, self._sync_rows if want else (), line,
+                   console)
         if content != self._corner:
             self._corner = content
             self._corner_dirty = True
@@ -268,8 +272,9 @@ class Engine(threading.Thread):
         assert self._corner_bg is not None
         region = self._corner_bg.copy()
         if self._scene is not None and self._scene.key[0] != "blank":
-            stats, line, console = self._corner
-            self.renderer.draw_corner(region, stats, [line] if line else [], console)
+            stats, sync, line, console = self._corner
+            rows = [*sync, line] if line else list(sync)
+            self.renderer.draw_corner(region, stats, rows, console)
         return region
 
     def _update_corner(self) -> None:

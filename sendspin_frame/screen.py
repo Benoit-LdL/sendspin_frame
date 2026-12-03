@@ -126,6 +126,8 @@ def _screen_main(cfg: FrameConfig, inbox: mp.Queue, ready: Any) -> None:
                 state.set_pairing_code(msg[1])
                 if msg[1]:
                     logger.info("Showing the pairing code on screen")
+            elif kind == "sync":
+                state.sync = msg[1]  # read with the stats; no redraw of its own
             elif kind == "show_stats":
                 state.set_show_stats(msg[1])
                 logger.info("System stats on screen: %s", "on" if msg[1] else "off")

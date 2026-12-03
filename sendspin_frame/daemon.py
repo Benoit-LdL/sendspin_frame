@@ -25,10 +25,12 @@ from .config import FrameConfig
 from .photoframe import PhotoFrameFetcher
 from .screen import ScreenProcess
 from .state import Track
+from .syncstats import tracker as sync_tracker
 
 logger = logging.getLogger(__name__)
 
 ARTWORK_URL_FALLBACK_S = 3.0
+SYNC_STATS_INTERVAL_S = 2.0
 # Forget a pairing code that was never cleared (pairing abandoned), as the screen does.
 PAIRING_TIMEOUT_S = 300
 # Update lines / live view on the screen: at most this often (a running update can print a lot).
@@ -75,6 +77,7 @@ class FrameRuntime:
         self._art_url: str | None = None
         self._art_url_task: asyncio.Task | None = None
         self.sendspin_id: str | None = None  # our player id on the Sendspin side
+        self.audio_handler = None  # upstream AudioStreamHandler, for the sync stats
         self.state_dir: Path | None = None  # the sendspin settings directory (set by the daemon)
         self._bridge = None  # mqtt.MqttBridge, with [mqtt]
         # What Home Assistant's media sensors show ("" = nothing, pairing code None = none).
@@ -95,6 +98,8 @@ class FrameRuntime:
             logger.info("Started: %s", reset_reason)
         await asyncio.to_thread(self.screen.start)
         self._start_photos()
+        if self.screen.running:
+            self._tasks.append(asyncio.create_task(self._sync_stats_loop(), name="sync-stats"))
         ma = self.cfg.music_assistant
         if self.screen.running and ma.token:
             from .ma_api import MusicAssistantApi, api_url
@@ -234,6 +239,19 @@ class FrameRuntime:
         """CPU / RAM / temperature overlay on the screen (can change at any time)."""
         self._show_stats = show
         self.screen.send("show_stats", show)
+
+    async def _sync_stats_loop(self) -> None:
+        """Sendspin sync numbers for the corner overlay, only while it's shown."""
+        while True:
+            await asyncio.sleep(SYNC_STATS_INTERVAL_S)
+            if not self._show_stats:
+                continue
+            try:
+                stats = sync_tracker.snapshot(self._client, self.audio_handler)
+            except Exception:  # noqa: BLE001 - never let the overlay hurt the audio
+                logger.debug("Sync stats failed", exc_info=True)
+                continue
+            self.screen.send("sync", stats)
 
     def set_photos_url(self, url: str) -> None:
         """Switch to another Photo Frames slideshow (empty = no slideshow)."""
@@ -432,4 +450,5 @@ class FrameDaemon(daemon_mod.SendspinDaemon):
     def _attach_client(self, client: SendspinClient) -> None:
         super()._attach_client(client)
         self.runtime.sendspin_id = self._args.identity.peer_id
+        self.runtime.audio_handler = self._audio_handler
         self.runtime.attach(client)

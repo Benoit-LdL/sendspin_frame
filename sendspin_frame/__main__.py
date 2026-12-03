@@ -32,6 +32,7 @@ def main() -> int:
 
     from .config import load_config
     from .daemon import FrameDaemon, FrameRuntime
+    from .syncstats import tracker as sync_tracker
 
     cfg = load_config(ours.frame_config)
     if ours.frame_device:
@@ -39,6 +40,7 @@ def main() -> int:
 
     FrameDaemon.runtime = FrameRuntime(cfg)
     daemon_mod.SendspinDaemon = FrameDaemon  # picked up by `sendspin daemon` at run time
+    sync_tracker.install()  # sync numbers for the stats overlay
     # Options from the config file first, so command line options can override them.
     from_config = []
     if cfg.sendspin.name:

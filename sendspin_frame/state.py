@@ -89,6 +89,9 @@ class SharedState:
             update_notice=None, update_summary=None, update_console=None,
             pairing_code=None, pairing_since=0.0, media=None, version=0,
         )
+        # Latest Sendspin sync numbers (syncstats.SyncStats) for the stats overlay. Kept out of
+        # the snapshot on purpose: they change every few seconds and must not trigger redraws.
+        self.sync = None
 
     def snapshot(self) -> Snapshot:
         with self._lock:

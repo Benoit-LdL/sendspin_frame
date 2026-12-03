@@ -33,6 +33,8 @@ PILL_ALPHA = 150
 CONSOLE_ALPHA = 190
 # The live view of a running update in the top-left corner: at most this many output lines.
 CONSOLE_MAX_LINES = 8
+# Rows of Sendspin sync numbers in the corner, under the system stats (see syncstats.py).
+SYNC_ROWS = 3
 
 # --------------------------------------------------------------------------------------- fonts
 
@@ -618,11 +620,12 @@ class Renderer:
     def corner_box(self) -> Box:
         """The top-left corner: system stats, an updates line and the live update view, under
         each other. The left half only (the popups are in the right half)."""
-        W, _ = self.size
+        W, H = self.size
         m, h, gap = self._corner_metrics()
         title, _, line_h, pad = self._console_fonts()
         console_h = 2 * pad + int(title.size * 1.6) + CONSOLE_MAX_LINES * line_h
-        return (0, 0, W // 2, m + 2 * (h + gap) + console_h + 2)
+        rows = 2 + SYNC_ROWS  # stats, Sendspin sync numbers, updates line
+        return (0, 0, W // 2, min(H, m + rows * (h + gap) + console_h + 2))
 
     def draw_corner(self, region: Image.Image, stats: tuple[tuple[str, str], ...] | None,
                     rows: list[str], console: tuple[str, str, tuple[str, ...]] | None) -> None:

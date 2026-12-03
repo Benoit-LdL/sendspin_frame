@@ -425,19 +425,20 @@ def test_corner_update_lines_and_live_view():
     # Without the stats: only the sendspin-frame notice.
     state.set_updates("Updates: sendspin-frame 2", "Updates: sendspin-frame 2  ·  system 5")
     engine._tick()
-    assert engine._corner == (None, "Updates: sendspin-frame 2", None)
+    assert engine._corner == (None, (), "Updates: sendspin-frame 2", None)
     assert disp.boxes[-1] == box and engine._frame.crop(box).tobytes() != clean
     # With the stats: every available update, under them.
     state.set_show_stats(True)
     engine._tick()
-    stats, line, console = engine._corner
+    stats, sync, line, console = engine._corner
+    assert sync == ()  # no sync numbers yet
     assert stats and line == "Updates: sendspin-frame 2  ·  system 5" and console is None
     # A running update: the live view replaces the line, the stats stay.
     lines = tuple(f"Unpacking package-{i} ..." for i in range(20))
     state.set_updates(None, "Updating system packages…",
                       ("running", "Updating system packages…", lines))
     engine._tick()
-    assert engine._corner[0] == stats and engine._corner[1] is None
+    assert engine._corner[0] == stats and engine._corner[2] is None
     shown = engine._frame.crop(box)
     # A new scene keeps the corner.
     state.set_connection(True, "MA")
@@ -463,7 +464,10 @@ def test_corner_fits_portrait_and_small_screens():
         assert box[3] <= size[1]
         region = Image.new("RGB", box[2:], (200, 200, 200))
         r.draw_corner(region, (("cpu", "12%"), ("ram", "40%"), ("temp", "48°C"), ("wifi", "70%")),
-                      ["Updates: system 3"],
+                      ["Sync +1.0 ms   speed +0.10%   buffer 4.8 s",
+                       "clock ±0.4 ms   ping 14 ms (max 350)",
+                       "underruns 12 (3/min)   resyncs 4 (2/min)   queue 3",
+                       "Updates: system 3"],
                       ("failed", "System package update failed",
                        tuple("x" * 300 for _ in range(CONSOLE_MAX_LINES + 3))))
         assert region.getpixel((box[2] - 1, box[3] - 1)) == (200, 200, 200)
@@ -621,3 +625,46 @@ def test_music_assistant_api_parsing():
     assert media_from_queue({"current_item": None}) is None
     assert media_from_player({"current_media": {"media_type": "radio"}}) == MediaInfo("radio")
     assert media_from_player({"current_media": None}) is None
+
+
+def test_sync_stats_lines():
+    from sendspin_frame.syncstats import SyncStats
+
+    s = SyncStats("PLAYING", 12.34, 4.8, 0.1, 0.4, 14, 350, 3, 12, 3, 4, 2)
+    assert s.lines() == [
+        "Sync +12.3 ms   speed +0.10%   buffer 4.8 s",
+        "clock ±0.4 ms   ping 14 ms (max 350)",
+        "underruns 12 (3/min)   resyncs 4 (2/min)   queue 3",
+    ]
+    idle = SyncStats(None, None, None, None, None, None, None, None, 0, 0, 0, 0)
+    assert idle.lines()[0] == "Sendspin: no audio stream"
+
+
+def test_sync_rows_in_corner():
+    from sendspin_frame.syncstats import SyncStats
+
+    engine, state, disp = _capture_engine()
+    engine._tick()
+    state.sync = SyncStats("PLAYING", 1.0, 2.0, 0.0, 0.3, 9, 9, 0, 0, 0, 0, 0)
+    state.set_show_stats(True)
+    engine._tick()
+    stats, sync, line, console = engine._corner
+    assert stats and len(sync) == 3 and sync[0].startswith("Sync +1.0 ms")
+    box = engine.renderer.corner_box()
+    assert disp.boxes[-1] == box
+
+
+def test_sync_tracker_counts_player_warnings():
+    import logging as _logging
+
+    from sendspin_frame.syncstats import SyncTracker, _LogCounter
+
+    t = SyncTracker()
+    log = _logging.getLogger("test.sendspin.audio")
+    log.setLevel(_logging.INFO)  # like the service; filters only see records that pass
+    log.addFilter(_LogCounter(t))
+    log.warning("Audio underflow detected; requesting re-anchor")
+    log.info("Sync error %.1f ms too large; scheduling reanchor", 600.0)
+    log.info("Stream STARTED")
+    assert (t.underruns.total, t.reanchors.total) == (1, 1)
+    assert t.snapshot(None, None).underruns_recent == 1
