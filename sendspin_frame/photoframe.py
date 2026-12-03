@@ -4,6 +4,10 @@ The app exposes the frame's current photo at  <frame url>/image  (public, no log
 decides which photo is current and announces when it changes through the `Expires` header, so
 we fetch the image, sleep until it expires, and fetch again - exactly what the app's own web
 page does, minus the browser.
+
+On a Pi Zero's WiFi a photo download competes with the music, so downloads are rate limited
+(`photos.download_kbps`) and can be held back (`hold`: e.g. while the photo isn't on screen,
+or while the player fills its buffer at the start of a track).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from collections.abc import Callable
 import aiohttp
 from PIL import Image, ImageOps
 
+from . import netlimit
 from .config import PhotosConfig
 
 logger = logging.getLogger(__name__)
@@ -49,20 +54,33 @@ PhotoCallback = Callable[[bytes | None, float | None, str | None], None]
 class PhotoFrameFetcher:
     """Downloads the frame's current photo; decoding happens in the screen process."""
 
-    def __init__(self, cfg: PhotosConfig, on_photo: PhotoCallback) -> None:
+    def __init__(self, cfg: PhotosConfig, on_photo: PhotoCallback,
+                 hold: Callable[[], float] | None = None) -> None:
         self.cfg = cfg
         self.on_photo = on_photo
+        # Seconds to wait before downloading (0 = go ahead); asked again after each wait.
+        self.hold = hold or (lambda: 0.0)
         self.url = image_url(cfg.url)
         self._last_hash: str | None = None
 
+    async def _wait_until_allowed(self) -> None:
+        held = False
+        while (wait := self.hold()) > 0:
+            if not held:
+                logger.debug("Photo Frames: download held back")
+                held = True
+            await asyncio.sleep(min(wait, 5.0))
+
     async def run(self) -> None:
         logger.info("Photo Frames: polling %s", self.url)
-        timeout = aiohttp.ClientTimeout(total=60, connect=15)
+        # No total limit: a big photo at a limited rate can take a while; a stall can't.
+        timeout = aiohttp.ClientTimeout(total=None, connect=15, sock_read=30)
         ssl = None if self.cfg.verify_tls else False
         backoff = 10.0
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with netlimit.session(self.cfg.download_kbps, timeout) as session:
             while True:
                 try:
+                    await self._wait_until_allowed()
                     delay = await self._fetch(session, ssl)
                     backoff = 10.0
                 except asyncio.CancelledError:
@@ -81,7 +99,7 @@ class PhotoFrameFetcher:
                 self._last_hash = None
                 return 300
             resp.raise_for_status()
-            data = await resp.read()
+            data = await netlimit.read(resp, self.cfg.download_kbps)
             headers = resp.headers
 
         delay = float(self.cfg.min_refresh)

@@ -21,6 +21,7 @@ from aiosendspin.models.metadata import SessionUpdateMetadata
 from aiosendspin.models.types import ArtworkSource, PictureFormat, Roles
 from sendspin.daemon import daemon as daemon_mod
 
+from . import netlimit
 from .config import FrameConfig
 from .photoframe import PhotoFrameFetcher
 from .screen import ScreenProcess
@@ -30,6 +31,11 @@ from .syncstats import tracker as sync_tracker
 logger = logging.getLogger(__name__)
 
 ARTWORK_URL_FALLBACK_S = 3.0
+# After a stream starts, the player fills its buffer as fast as the network allows: no photo
+# downloads during that time (see PhotoFrameFetcher.hold).
+PHOTO_HOLD_AFTER_STREAM_S = 15.0
+# Cover art fetched from an artwork URL: the same rate limit as photos, at least this.
+ARTWORK_MIN_KBPS = 300
 # The sendspin release sendspin-frame was last tested with (it's not pinned, see pyproject).
 TESTED_SENDSPIN = "9.1.0"
 # What FrameDaemon overrides or uses in the upstream daemon.
@@ -82,6 +88,7 @@ class FrameRuntime:
         self._art_url_task: asyncio.Task | None = None
         self.sendspin_id: str | None = None  # our player id on the Sendspin side
         self.audio_handler = None  # upstream AudioStreamHandler, for the sync stats
+        self._stream_started_at = 0.0  # monotonic
         self.state_dir: Path | None = None  # the sendspin settings directory (set by the daemon)
         self._bridge = None  # mqtt.MqttBridge, with [mqtt]
         # What Home Assistant's media sensors show ("" = nothing, pairing code None = none).
@@ -275,8 +282,19 @@ class FrameRuntime:
         if not (self.screen.running and self._photos_url):
             return
         cfg = dataclasses.replace(self.cfg.photos, url=self._photos_url)
-        fetcher = PhotoFrameFetcher(cfg, self._on_photo)
+        fetcher = PhotoFrameFetcher(cfg, self._on_photo, self._photo_hold)
         self._photo_task = asyncio.create_task(fetcher.run(), name="photoframe")
+
+    def _photo_hold(self) -> float:
+        """Seconds the photo download should wait (0 = now): not while the player fills its
+        buffer after a stream start, and not while music plays with the cover on screen (the
+        photo isn't visible then; a fresh one comes as soon as it is)."""
+        since = time.monotonic() - self._stream_started_at
+        if since < PHOTO_HOLD_AFTER_STREAM_S:
+            return PHOTO_HOLD_AFTER_STREAM_S - since
+        if self._playback == "playing" and self._music_screen == "cover":
+            return 5.0
+        return 0.0
 
     def _set_media(self, **values: str | None) -> None:
         """Update Home Assistant's media sensors (only what changed is sent)."""
@@ -329,6 +347,10 @@ class FrameRuntime:
         client.add_group_update_listener(self._on_group_update)
         client.add_artwork_listener(self._on_artwork)
         client.add_disconnect_listener(self._on_disconnect)
+        client.add_stream_start_listener(self._on_stream_start)
+
+    def _on_stream_start(self, _message: object) -> None:
+        self._stream_started_at = time.monotonic()
 
     def _mark_connected(self) -> None:
         info = self._client.server_info if self._client else None
@@ -395,11 +417,14 @@ class FrameRuntime:
         await asyncio.sleep(ARTWORK_URL_FALLBACK_S)
         if self._art_received_at >= started or not url.startswith(("http://", "https://")):
             return
+        # Often the full-size original, right at a track start: rate limited like the photos.
+        kbps = self.cfg.photos.download_kbps
+        kbps = max(kbps, ARTWORK_MIN_KBPS) if kbps > 0 else 0
         try:
-            timeout = aiohttp.ClientTimeout(total=15)
-            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url) as r:
+            timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=15)
+            async with netlimit.session(kbps, timeout) as session, session.get(url) as r:
                 r.raise_for_status()
-                data = await r.read()
+                data = await netlimit.read(r, kbps)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Artwork URL fallback failed: %s", exc)
             return
@@ -459,6 +484,14 @@ class FrameDaemon(daemon_mod.SendspinDaemon):
                 if role not in roles:
                     roles.append(role)
             kwargs["roles"] = roles
+            support = kwargs.get("player_support")
+            buffer_kb = self.runtime.cfg.sendspin.buffer_kb
+            if support is not None and buffer_kb > 0:
+                # How far ahead Music Assistant may send: see SendspinConfig.buffer_kb.
+                kwargs["player_support"] = dataclasses.replace(
+                    support, buffer_capacity=buffer_kb * 1024)
+                logger.info("Audio buffer: at most %d kB ahead (sendspin's default: %d kB)",
+                            buffer_kb, support.buffer_capacity // 1024)
             kwargs.setdefault("artwork_channels", [
                 ArtworkChannel(source=ArtworkSource.ALBUM, format=PictureFormat.JPEG,
                                width=size, height=size),

@@ -27,6 +27,11 @@ class SendspinConfig:
     server_url: str = ""
     # Extra `sendspin daemon` command line options, e.g. ["--url", "ws://192.168.1.10:8927/sendspin"].
     extra_args: list[str] = field(default_factory=list)
+    # The most audio (kB, as sent: FLAC or PCM) Music Assistant may send ahead of playback.
+    # sendspin itself says 32 MB, so at every track start Music Assistant pushes ~30 s of
+    # audio as fast as the network goes, which floods a Pi Zero's WiFi for 10-25 s (late
+    # pause, sync errors). 1536 kB is ~6-9 s of audio. 0 = sendspin's own 32 MB.
+    buffer_kb: int = 1536
 
 
 @dataclass
@@ -90,6 +95,9 @@ class PhotosConfig:
     min_refresh: int = 20
     # Verify TLS certificates (set false for self-signed Nextcloud certs).
     verify_tls: bool = True
+    # Download photos at most this fast (kB/s), so a download never crowds out the audio
+    # stream on the WiFi. 0 = no limit.
+    download_kbps: int = 150
 
 
 @dataclass
@@ -218,6 +226,10 @@ def load_config(path: str | None) -> FrameConfig:
         raise ValueError('now_playing.screen must be "cover" or "photos"')
     if cfg.idle.mode not in ("photos", "clock", "blank"):
         raise ValueError('idle.mode must be "photos", "clock" or "blank"')
+    if cfg.sendspin.buffer_kb < 0:
+        raise ValueError("sendspin.buffer_kb must be 0 or more")
+    if cfg.photos.download_kbps < 0:
+        raise ValueError("photos.download_kbps must be 0 or more")
     if cfg.updates.check_hours < 0:
         raise ValueError("updates.check_hours must be 0 or more")
     return cfg

@@ -294,6 +294,27 @@ to the player on every connection and whenever you change it, so it applies imme
 config's `delay_ms` is only used until Music Assistant connects, because Music Assistant's value
 replaces it.
 
+### WiFi
+A Pi Zero 2 W only has 2.4 GHz WiFi and a small antenna, so the link is easily full. Behind a
+TV it often carries only 4-8 Mbit/s, and the music (FLAC) already takes about 1.4 Mbit/s.
+When the link is full, everything waits in line behind the downloads: the clock-sync messages
+(sync errors, resyncs), a pause from Home Assistant (takes effect late), and the audio itself
+(underruns). So sendspin-frame keeps its own traffic small:
+
+- **The audio buffer is capped** (`sendspin.buffer_kb`, default 1536 kB, about 6-9 s). sendspin
+  itself tells Music Assistant it can buffer 32 MB. Music Assistant then sends ~30 s of audio
+  at every track start, as fast as the network goes, and on a Pi Zero that blocks the WiFi
+  for 10-25 s. With a good connection you can raise it (more margin for WiFi hiccups); 0 =
+  sendspin's own 32 MB.
+- **Photos download slowly** (`photos.download_kbps`, default 150 kB/s), and not at all
+  while music plays with the cover art on screen (the photo isn't visible then), nor in the
+  first 15 s of a track (while the player fills its buffer). The cover art fallback (when
+  Music Assistant sends only a link) is rate limited the same way.
+
+With the system stats on, the *ping* number on screen shows how busy the link is. If it still
+jumps to hundreds of ms, the WiFi itself is the problem: move the Pi away from the back of
+the TV, change the router's 2.4 GHz channel, or use a USB Ethernet adapter.
+
 ## Troubleshooting
 
 | Symptom | Fix |
