@@ -18,6 +18,7 @@ dependencies = [
     "numpy>=1.26",
     "aiohttp>=3.9",
     "aiomqtt>=2.3",
+    "segno>=1.6",  # the Party QR code (pure Python, no dependencies)
 ]
 keywords = ["music-assistant", "sendspin", "raspberry-pi", "photo-frame", "now-playing"]
 classifiers = [

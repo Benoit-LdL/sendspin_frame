@@ -107,6 +107,8 @@ class FrameRuntime:
             "track_title": "", "artist": "", "album": "", "pairing_code": None}
         self._pairing_clear: asyncio.Task | None = None
         self._run = None  # sysstats.RunRecord
+        self._party_qr = cfg.party.show_qr  # the Party QR code on screen
+        self._ma_api = None  # ma_api.MusicAssistantApi, with [music_assistant] token
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -130,11 +132,14 @@ class FrameRuntime:
             url = api_url(ma.url, self.cfg.sendspin.server_url)
             if url:
                 api = MusicAssistantApi(url, ma.token, lambda: self.sendspin_id,
-                                        lambda media: self.screen.send("media", media))
+                                        lambda media: self.screen.send("media", media),
+                                        lambda party: self.screen.send("party", party))
+                self._ma_api = api
                 self._tasks.append(asyncio.create_task(api.run(), name="music-assistant-api"))
             else:
                 logger.warning("music_assistant.token is set but there is no address: "
                                "set music_assistant.url (or sendspin.server_url)")
+        self.set_party_qr(self._party_qr)
         updates = None
         notice_on_screen = self.cfg.updates.show_on_screen and self.screen.running
         if self.cfg.updates.enabled and (self.cfg.mqtt.host or notice_on_screen):
@@ -156,6 +161,7 @@ class FrameRuntime:
                 make_buffer_entity,
                 make_entities,
                 make_media_entities,
+                make_party_entity,
                 make_restart_entity,
                 make_stats_entities,
                 make_update_entities,
@@ -164,6 +170,7 @@ class FrameRuntime:
             entities = make_entities(lambda: self._music_screen, self.set_music_screen,
                                      lambda: self._show_stats, self.set_show_stats,
                                      lambda: self._photos_url, self.set_photos_url)
+            entities.append(make_party_entity(lambda: self._party_qr, self.set_party_qr))
             entities += make_media_entities(self._media.get)
             entities.append(make_restart_entity(self._request_restart))
             entities.append(make_buffer_entity(lambda: self.buffer_kb, self.set_buffer_kb))
@@ -264,6 +271,23 @@ class FrameRuntime:
         """CPU / RAM / temperature overlay on the screen (can change at any time)."""
         self._show_stats = show
         self.screen.send("show_stats", show)
+
+    def set_party_qr(self, show: bool) -> None:
+        """The guest QR code of Music Assistant's Party plugin on screen (can change at any
+        time). The link comes from Music Assistant's API, so that needs its token."""
+        self._party_qr = show
+        if self._ma_api is not None:
+            self._ma_api.set_party(show)
+            return
+        party = None
+        if show:
+            from .state import PartyQr
+
+            text = ("Set music_assistant.token for the Party QR code"
+                    if not self.cfg.music_assistant.token
+                    else "Set music_assistant.url for the Party QR code")
+            party = PartyQr(None, text=text)
+        self.screen.send("party", party)
 
     async def _sync_stats_loop(self) -> None:
         """Sendspin sync numbers for the corner overlay, only while it's shown."""

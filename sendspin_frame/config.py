@@ -152,6 +152,15 @@ class MusicAssistantConfig:
 
 
 @dataclass
+class PartyConfig:
+    # The guest QR code of Music Assistant's Party plugin in the centre-right of the screen, so
+    # guests can scan it and add songs to the queue. Also switchable from Home Assistant
+    # ("Party QR code on screen"). Needs [music_assistant] (token) and, in Music Assistant, the
+    # Party plugin with "Enable Guest Access via QR Code" on.
+    show_qr: bool = False
+
+
+@dataclass
 class StyleConfig:
     # Optional font overrides (paths to .ttf/.otf files).
     font_regular: str = ""
@@ -173,6 +182,7 @@ class FrameConfig:
     mqtt: MqttConfig = field(default_factory=MqttConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     music_assistant: MusicAssistantConfig = field(default_factory=MusicAssistantConfig)
+    party: PartyConfig = field(default_factory=PartyConfig)
     style: StyleConfig = field(default_factory=StyleConfig)
 
 

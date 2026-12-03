@@ -134,6 +134,19 @@ docs/screenshots/            README screenshots
   `output_protocols` (found via `players/all` with `return_protocol_players`). **Not yet
   tested against a real Music Assistant.**
 
+- Party QR code (2026-12-03): the guest join link of Music Assistant's Party plugin as a QR
+  code in the centre-right of the screen, switched by "Party QR code on screen" in Home
+  Assistant (`make_party_entity`, `FrameRuntime.set_party_qr`) or `party.show_qr`.
+  `ma_api.py` asks `party/url` (the plugin reuses its join code until it expires, so asking
+  every 5 min is safe and picks up a new one) and `party/config` (`party_name`, `qr_text`),
+  again on `providers_updated`. Error 12 (unknown command) = no Party plugin, None = guest
+  access off: the card then says why (`PartyQr(url=None, text=...)`). Screen message `party` ->
+  `Snapshot.party` -> part of the scene key, so a change rebuilds the scene; the renderer
+  draws the card into the scene base (`Renderer.draw_party`, `party_box`) and moves the cover
+  / text and the clock left of it. QR with `segno` (new dependency, pure Python), drawn by
+  Pillow at whole pixels per module with a 4-module quiet zone. The code keeps the screen on
+  (night mode, blank idle). Checked with preview renders; **not yet tried against a real Music
+  Assistant or scanned from a real screen.**
 - Debloat (2026-11-30), because the Zero 2 W felt laggy: `bin/sendspin-frame-debloat`, run by
   install.sh (so also by every "Update sendspin-frame"). It masks bluetooth + hciuart (and adds
   `dtoverlay=disable-bt` to config.txt, in a marked block that `--undo` removes), ModemManager,

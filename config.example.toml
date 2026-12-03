@@ -139,6 +139,14 @@ token = ""
 # Empty = the host of sendspin.server_url, port 8095.
 url = ""
 
+[party]
+# The guest QR code of Music Assistant's Party plugin in the centre-right of the screen:
+# guests scan it to add songs to the queue. Also a switch in Home Assistant ("Party QR code on
+# screen"), which wins over this setting. Needs the token above and, in Music Assistant, the
+# Party plugin with "Enable Guest Access via QR Code" on. Its "Party Name" and "QR Code Text"
+# show with the code. Without Remote Access in Music Assistant, guests must be on your WiFi.
+show_qr = false
+
 [style]
 # Custom fonts (otherwise Inter, then DejaVu Sans).
 font_regular = ""

@@ -40,6 +40,8 @@ Portrait screens get a stacked layout ([screenshot](docs/screenshots/now-playing
 - **Home Assistant control over MQTT.** Choose between the cover and the photo slideshow while
   music plays, and show or hide the system stats, from Home Assistant. The device sets itself up
   through MQTT discovery.
+- **Party QR code.** One switch in Home Assistant shows the guest QR code of Music Assistant's
+  Party plugin in the centre-right of the screen, so guests can add songs to the queue.
 - **Updates from Home Assistant.** The Pi checks every few hours how many Raspberry Pi OS
   packages and Python packages can be updated, and whether there is a newer sendspin-frame. The
   counts show up as sensors, and buttons install the updates. The screen tells you when there
@@ -178,6 +180,9 @@ services → MQTT**, with:
 - **Screen during music**: *Cover art* or *Photo slideshow*.
 - **System stats on screen**: CPU use, RAM use, CPU temperature and WiFi quality (left out on a
   wired connection) in the top-left corner.
+- **Party QR code on screen**: the guest QR code of Music Assistant's
+  [Party plugin](https://www.music-assistant.io/plugins/party/) in the centre-right of the
+  screen, on the cover, photo and clock screens (see *Party QR code* below).
 - **Photo Frames URL** (under *Configuration*): the slideshow's public Photo Frames link. A new
   URL takes effect straight away, no restart needed; clear it to turn the slideshow off.
 - **Audio buffer** (under *Configuration*, in kB): how much audio Music Assistant may send
@@ -185,10 +190,26 @@ services → MQTT**, with:
   greeting to Music Assistant, so a change restarts sendspin-frame (the music on this player
   stops for about 10 seconds).
 
-These four are kept across restarts and can be used in automations, for example the slideshow
-only during the evening. `now_playing.screen`, `display.show_stats`, `photos.url` and
-`sendspin.buffer_kb` in the config are the defaults until the first change in Home Assistant;
-after that, Home Assistant's value wins.
+These five are kept across restarts and can be used in automations, for example the slideshow
+only during the evening. `now_playing.screen`, `display.show_stats`, `party.show_qr`,
+`photos.url` and `sendspin.buffer_kb` in the config are the defaults until the first change in
+Home Assistant; after that, Home Assistant's value wins.
+
+#### Party QR code
+Guests scan the code with their phone and add songs to the queue, no account needed: it's
+the join link of Music Assistant's Party plugin (the same code its Party dashboard shows).
+It needs:
+- `[music_assistant] token` in the config (the link comes from Music Assistant's API).
+- In Music Assistant: the **Party** plugin, with **Enable Guest Access via QR Code** on. Its
+  **Party Name** shows above the code and its **QR Code Text** under it.
+- Without **Remote Access** in Music Assistant, the link only works on your own network, so
+  guests need to be on your WiFi.
+
+The code moves the cover and the clock to the left to make room. It keeps the screen on, also
+during `display.sleep` and with `idle.mode = "blank"`. The Party plugin's code stays valid for
+its **Party Duration** (8 hours by default); sendspin-frame asks for the link every 5 minutes,
+and straight away when the plugin's settings change, so a new code shows up by itself. When
+there's no code to show (no Party plugin, guest access off, no token), the card says why.
 
 What's playing, as on a Sendspin ESPHome speaker (so the same dashboard card works for both):
 - **Track title**, **Artist** and **Album**: as Music Assistant sends them, so for a radio

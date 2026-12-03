@@ -4,6 +4,7 @@ Creates a device with:
   - a "Screen during music" select (Cover art / Photo slideshow)
   - a "System stats on screen" switch (CPU / RAM / temperature overlay)
   - a "Photo Frames URL" text (the slideshow's public Photo Frames link)
+  - a "Party QR code on screen" switch (the guest QR code of Music Assistant's Party plugin)
   - an "Audio buffer" number (kB Music Assistant may send ahead; changing it restarts the
     player, see FrameRuntime.set_buffer_kb)
   - "Track title", "Artist", "Album" and "Sendspin pairing code" sensors, as Sendspin's ESPHome
@@ -129,6 +130,12 @@ def make_entities(get_music_screen: Callable[[], str], set_music_screen: Callabl
                get=get_photos_url, set=set_photos_url,
                extra={"entity_category": "config", "max": 255}),
     ]
+
+
+def make_party_entity(get: Callable[[], bool], set_: Callable[[bool], None]) -> Entity:
+    """The guest QR code of Music Assistant's Party plugin, in the centre-right of the screen."""
+    return Entity("party_qr", "switch", "Party QR code on screen", "mdi:qrcode",
+                  {True: "ON", False: "OFF"}, get, set_)
 
 
 def make_buffer_entity(get: Callable[[], int], set_: Callable[[int], None]) -> Entity:

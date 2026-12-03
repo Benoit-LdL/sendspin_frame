@@ -151,10 +151,11 @@ class Engine(threading.Thread):
             if snap.music_screen == "photos" and snap.photo is not None:
                 return "photo"
             return "np"
-        if _in_window(self._sleep_window):
+        # The Party QR code keeps the screen on (night mode, blank idle screen): guests need it.
+        if _in_window(self._sleep_window) and snap.party is None:
             return "off"
         idle = self.cfg.idle.mode
-        if idle == "blank":
+        if idle == "blank" and snap.party is None:
             return "off"
         if idle == "photos" and snap.photo is not None:
             return "photo"
@@ -164,12 +165,13 @@ class Engine(threading.Thread):
         size = (self.display.width, self.display.height)
         if mode == "np":
             assert snap.track is not None
-            return ("np", snap.track.content_key(), snap.artwork_serial, snap.connected, size)
+            return ("np", snap.track.content_key(), snap.artwork_serial, snap.connected, size,
+                    snap.party)
         if mode == "photo":
             assert snap.photo is not None
-            return ("photo", snap.photo.serial, snap.connected, size)
+            return ("photo", snap.photo.serial, snap.connected, size, snap.party)
         if mode == "clock":
-            return ("clock", snap.connected, snap.server_name, size)
+            return ("clock", snap.connected, snap.server_name, size, snap.party)
         if mode == "pairing":
             return ("pairing", snap.pairing_code, size)
         return ("blank", size)
@@ -179,12 +181,12 @@ class Engine(threading.Thread):
         if mode == "np":
             track = snap.track or Track()
             return r.now_playing(track, snap.artwork, snap.artwork_serial, lambda: self._paused,
-                                 lambda: self.state.snapshot().track, snap.connected)
+                                 lambda: self.state.snapshot().track, snap.connected, snap.party)
         if mode == "photo":
             assert snap.photo is not None
-            return r.photo(snap.photo, snap.connected)
+            return r.photo(snap.photo, snap.connected, snap.party)
         if mode == "clock":
-            return r.clock(snap.connected, snap.server_name)
+            return r.clock(snap.connected, snap.server_name, snap.party)
         if mode == "pairing":
             return r.pairing(snap.pairing_code or "")
         return r.blank()

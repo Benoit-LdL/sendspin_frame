@@ -7,6 +7,11 @@ player.
 
 Our Sendspin connection is a "protocol player" in Music Assistant. The player you see in its UI
 (which owns the queue) is a different one that lists our Sendspin id in `output_protocols`.
+
+It also fetches the guest join link of the Party plugin (`party/url`, the link behind the QR
+code of its dashboard) while the Party QR code is on screen. The plugin hands out the same code
+until it expires ("Party Duration"), then a new one: asking every few minutes is cheap and
+picks that up.
 """
 
 from __future__ import annotations
@@ -21,17 +26,46 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .state import MediaInfo
+from .state import MediaInfo, PartyQr
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8095
 FIND_PLAYER_RETRY_S = 30.0
 REFRESH_DEBOUNCE_S = 0.3
+PARTY_REFRESH_S = 300.0  # ask again for the join link (a new one once the old one expired)
+PARTY_RETRY_S = 30.0  # after an error
+# Music Assistant's API error codes (music_assistant_models.errors).
+ERROR_INVALID_COMMAND = 12  # e.g. "party/url" without the Party plugin
+ERROR_INSUFFICIENT_PERMISSIONS = 22
+
+PARTY_WAITING = PartyQr(None, text="Waiting for Music Assistant…")
+PARTY_NO_PLUGIN = PartyQr(None, text="Add the Party plugin in Music Assistant")
+PARTY_NO_GUESTS = PartyQr(None, text="Turn on guest access in the Party plugin")
+PARTY_NO_PERMISSION = PartyQr(None, text="The Music Assistant token may not use the Party plugin")
 
 
 class AuthError(Exception):
     pass
+
+
+class CommandError(RuntimeError):
+    """Music Assistant answered a command with an error."""
+
+    def __init__(self, message: str, code: Any) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def party_from(url: Any, config: Any) -> PartyQr:
+    """What `party/url` and `party/config` answered, as the QR code to show."""
+    if not isinstance(url, str) or not url:
+        return PARTY_NO_GUESTS  # the plugin answers None while guest access is off
+    config = config if isinstance(config, dict) else {}
+    title = config.get("party_name")
+    text = config.get("qr_text")  # empty in the plugin = no text
+    return PartyQr(url, title.strip() if isinstance(title, str) and title.strip() else None,
+                   text.strip() if isinstance(text, str) and text.strip() else None)
 
 
 def api_url(url: str, sendspin_url: str) -> str | None:
@@ -97,14 +131,20 @@ def find_player(players: list[dict[str, Any]], sendspin_id: str) -> dict[str, An
 
 
 class MusicAssistantApi:
-    """Keeps a connection to Music Assistant and reports `MediaInfo` for our player."""
+    """Keeps a connection to Music Assistant and reports `MediaInfo` for our player, plus the
+    Party plugin's QR code while `set_party(True)`."""
 
     def __init__(self, url: str, token: str, sendspin_id: Callable[[], str | None],
-                 on_media: Callable[[MediaInfo | None], None]) -> None:
+                 on_media: Callable[[MediaInfo | None], None],
+                 on_party: Callable[[PartyQr | None], None] | None = None) -> None:
         self.url = url
         self.token = token
         self._sendspin_id = sendspin_id
         self._on_media = on_media
+        self._on_party = on_party
+        self._party_wanted = False
+        self._party: PartyQr | None = None  # as last reported
+        self._party_wake = asyncio.Event()
         self._ids = itertools.count(1)
         self._pending: dict[str, asyncio.Future] = {}
         self._partial: dict[str, list] = {}  # results that come in several messages
@@ -125,6 +165,8 @@ class MusicAssistantApi:
             except AuthError as exc:
                 logger.error("Music Assistant API: %s. Check music_assistant.token.", exc)
                 backoff = 600.0
+                if self._party_wanted:
+                    self._set_party(PartyQr(None, text="Check music_assistant.token"))
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ConnectionError) as exc:
                 logger.warning("Music Assistant API: %s; reconnecting in %.0fs", exc or
                                type(exc).__name__, backoff)
@@ -153,12 +195,16 @@ class MusicAssistantApi:
                 logger.info("Music Assistant API: connected to %s (%s)",
                             info.get("name") or self.url, info.get("server_version"))
                 self._player_id = self._queue_id = None
-                await self._find_player()
-                finder = asyncio.create_task(self._keep_finding())
+                party = asyncio.create_task(self._keep_party())
                 try:
-                    await reader
+                    await self._find_player()
+                    finder = asyncio.create_task(self._keep_finding())
+                    try:
+                        await reader
+                    finally:
+                        finder.cancel()
                 finally:
-                    finder.cancel()
+                    party.cancel()
             finally:
                 reader.cancel()
                 self._ws = None
@@ -187,8 +233,9 @@ class MusicAssistantApi:
                 continue
             if "error_code" in data:
                 code, details = data.get("error_code"), data.get("details")
-                exc_type = AuthError if code in (20, 23) else RuntimeError
-                fut.set_exception(exc_type(f"{details} (error {code})"))
+                message = f"{details} (error {code})"
+                fut.set_exception(AuthError(message) if code in (20, 23)
+                                  else CommandError(message, code))
             elif data.get("partial"):
                 self._partial.setdefault(message_id, []).extend(data.get("result") or [])
             else:
@@ -273,6 +320,8 @@ class MusicAssistantApi:
             self._schedule_refresh()  # e.g. another queue / source became active
         elif event in ("player_added", "player_removed") and self._player_id is None:
             self._schedule_find()
+        elif event == "providers_updated" and self._party_wanted:
+            self._party_wake.set()  # e.g. the Party plugin added, or guest access switched
 
     def _schedule_find(self) -> None:
         async def find() -> None:
@@ -286,3 +335,64 @@ class MusicAssistantApi:
             self._media = media
             logger.debug("Music Assistant API: now playing %s", media)
             self._on_media(media)
+
+    # ------------------------------------------------------------------ Party plugin
+
+    def set_party(self, wanted: bool) -> None:
+        """Show the Party QR code (fetch the join link and keep it fresh) or not."""
+        self._party_wanted = wanted
+        if not wanted:
+            self._set_party(None)
+            return
+        if self._party is None and self._ws is None:
+            self._set_party(PARTY_WAITING)  # until we're connected
+        self._party_wake.set()
+
+    async def _keep_party(self) -> None:
+        """While connected: fetch the join link when asked to, and every few minutes."""
+        while True:
+            self._party_wake.clear()
+            delay = PARTY_REFRESH_S
+            if self._party_wanted:
+                try:
+                    party = await self._fetch_party()
+                except ConnectionError:
+                    return  # the session ends; the code on screen stays valid meanwhile
+                except (RuntimeError, AuthError, asyncio.TimeoutError) as exc:
+                    logger.warning("Music Assistant API: party link: %s", exc or "timeout")
+                    delay = PARTY_RETRY_S
+                else:
+                    if self._party_wanted:  # not switched off while we asked
+                        self._set_party(party)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._party_wake.wait(), delay)
+
+    async def _fetch_party(self) -> PartyQr:
+        try:
+            url = await self._command("party/url")
+        except CommandError as exc:
+            if exc.code == ERROR_INVALID_COMMAND:
+                return PARTY_NO_PLUGIN
+            if exc.code == ERROR_INSUFFICIENT_PERMISSIONS:
+                return PARTY_NO_PERMISSION
+            raise
+        config = None
+        if url:
+            try:
+                config = await self._command("party/config")
+            except CommandError as exc:  # only the name and text are missing then
+                logger.debug("Music Assistant API: party config: %s", exc)
+        return party_from(url, config)
+
+    def _set_party(self, party: PartyQr | None) -> None:
+        if party == self._party:
+            return
+        self._party = party
+        if party is None:
+            logger.info("Party QR code: off")
+        elif party.url:  # not the join code itself: it lets anyone in as a guest
+            logger.info("Party QR code: guest link on %s", urlsplit(party.url).netloc)
+        else:
+            logger.info("Party QR code: %s", party.text)
+        if self._on_party is not None:
+            self._on_party(party)

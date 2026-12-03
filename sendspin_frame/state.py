@@ -47,6 +47,15 @@ class MediaInfo:
 
 
 @dataclass(frozen=True)
+class PartyQr:
+    """The guest QR code of Music Assistant's Party plugin, for the centre-right of the screen."""
+
+    url: str | None  # the guest join link; None = no code to show (`text` says why)
+    title: str | None = None  # the party's name (Party plugin setting)
+    text: str | None = None  # caption under the code (Party plugin's "QR Code Text"), or why not
+
+
+@dataclass(frozen=True)
 class Photo:
     image: Image.Image
     taken_at: float | None = None  # unix timestamp
@@ -73,6 +82,7 @@ class Snapshot:
     pairing_code: str | None  # shown full screen while Music Assistant pairs with us
     pairing_since: float
     media: MediaInfo | None  # from the Music Assistant API, None = not known
+    party: PartyQr | None  # the Party QR code on screen, None = off
     version: int
 
 
@@ -87,7 +97,7 @@ class SharedState:
             playback_since=time.monotonic(), track=None, artwork=None,
             artwork_serial=0, photo=None, music_screen="cover", show_stats=False,
             update_notice=None, update_summary=None, update_console=None,
-            pairing_code=None, pairing_since=0.0, media=None, version=0,
+            pairing_code=None, pairing_since=0.0, media=None, party=None, version=0,
         )
         # Latest Sendspin sync numbers (syncstats.SyncStats) for the stats overlay. Kept out of
         # the snapshot on purpose: they change every few seconds and must not trigger redraws.
@@ -136,6 +146,10 @@ class SharedState:
 
     def set_media(self, media: MediaInfo | None) -> None:
         self._update(media=media)
+
+    def set_party(self, party: PartyQr | None) -> None:
+        if party != self._snap.party:
+            self._update(party=party)
 
     def set_pairing_code(self, code: str | None) -> None:
         self._update(pairing_code=code, pairing_since=time.monotonic())
