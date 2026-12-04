@@ -40,6 +40,10 @@ ERROR_INVALID_COMMAND = 12  # e.g. "party/url" without the Party plugin
 ERROR_INSUFFICIENT_PERMISSIONS = 22
 
 PARTY_TITLE = "Party QR code"  # above a card without a code
+# Like the WiFi card ("WiFi: <network>", "Scan to join the WiFi"), so it's clear what the code
+# is for, also with the Party plugin's name and text left blank.
+PARTY_CARD_TITLE = "Party"
+PARTY_CARD_TEXT = "Scan to add songs to the queue"
 
 
 def party_unavailable(why: str) -> QrCard:
@@ -70,10 +74,12 @@ def party_from(url: Any, config: Any) -> QrCard:
     if not isinstance(url, str) or not url:
         return PARTY_NO_GUESTS  # the plugin answers None while guest access is off
     config = config if isinstance(config, dict) else {}
-    title = config.get("party_name")
-    text = config.get("qr_text")  # empty in the plugin = no text
-    return QrCard(url, title.strip() if isinstance(title, str) and title.strip() else None,
-                  text.strip() if isinstance(text, str) and text.strip() else None)
+    name = config.get("party_name")
+    name = name.strip() if isinstance(name, str) else ""
+    text = config.get("qr_text")
+    text = text.strip() if isinstance(text, str) else ""
+    return QrCard(url, f"{PARTY_CARD_TITLE}: {name}" if name else PARTY_CARD_TITLE,
+                  text or PARTY_CARD_TEXT)
 
 
 def api_url(url: str, sendspin_url: str) -> str | None:

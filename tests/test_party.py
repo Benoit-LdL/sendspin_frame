@@ -154,10 +154,13 @@ def test_party_from_answers():
     from sendspin_frame.ma_api import PARTY_NO_GUESTS, party_from
 
     assert party_from(None, None) == PARTY_NO_GUESTS  # guest access off
-    assert party_from(URL, {"party_name": "  ", "qr_text": ""}) == QrCard(URL)
+    # Name and text left blank in the plugin: still a title and caption, like the WiFi card.
+    default = QrCard(URL, "Party", "Scan to add songs to the queue")
+    assert party_from(URL, {"party_name": "  ", "qr_text": ""}) == default
+    assert party_from(URL, None) == default  # no config
     assert party_from(URL, {"party_name": "Birthday party",
-                            "qr_text": "Scan to add your songs to the queue"}) == PARTY
-    assert party_from(URL, None) == QrCard(URL)  # no config: just the code
+                            "qr_text": "Scan to add your songs to the queue"}) == QrCard(
+        URL, "Party: Birthday party", "Scan to add your songs to the queue")
 
 
 class _FakeApi:
@@ -183,7 +186,7 @@ class _FakeApi:
 @pytest.mark.parametrize(("answers", "expected"), [
     ({"party/url": URL, "party/config": {"party_name": "Birthday party",
                                          "qr_text": "Scan to add your songs to the queue"}},
-     PARTY),
+     QrCard(URL, "Party: Birthday party", "Scan to add your songs to the queue")),
     ({"party/url": None}, "PARTY_NO_GUESTS"),
     ({"party/url": "CommandError:12"}, "PARTY_NO_PLUGIN"),
     ({"party/url": "CommandError:22"}, "PARTY_NO_PERMISSION"),
@@ -209,7 +212,8 @@ def test_party_follows_the_switch_and_refreshes():
         assert api.reported == [ma_api.PARTY_WAITING]
         task = asyncio.create_task(api._keep_party())
         await asyncio.sleep(0.05)
-        assert api.reported[-1] == QrCard(URL) and api.asked == ["party/url", "party/config"]
+        assert api.reported[-1] == QrCard(URL, "Party", "Scan to add songs to the queue")
+        assert api.asked == ["party/url", "party/config"]
         # Music Assistant's settings changed (e.g. guest access off): asked again at once.
         api._on_event({"event": "providers_updated"})
         await asyncio.sleep(0.05)

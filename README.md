@@ -211,7 +211,8 @@ the join link of Music Assistant's Party plugin (the same code its Party dashboa
 It needs:
 - `[music_assistant] token` in the config (the link comes from Music Assistant's API).
 - In Music Assistant: the **Party** plugin, with **Enable Guest Access via QR Code** on. Its
-  **Party Name** shows above the code and its **QR Code Text** under it.
+  The card's title is *Party*, or *Party: <its **Party Name**>*, and under the code its
+  **QR Code Text**, or else *Scan to add songs to the queue* (like the WiFi card).
 - Without **Remote Access** in Music Assistant, the link only works on your own network, so
   guests need to be on your WiFi.
 
