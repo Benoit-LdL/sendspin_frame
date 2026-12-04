@@ -5,7 +5,7 @@ Creates a device with:
   - a "System stats on screen" switch (CPU / RAM / temperature overlay)
   - a "Photo Frames URL" text (the slideshow's public Photo Frames link)
   - a "Party QR code on screen" switch (the guest QR code of Music Assistant's Party plugin)
-  - an "Audio buffer" number (kB Music Assistant may send ahead; changing it restarts the
+  - an "Audio buffer" select (kB Music Assistant may send ahead; changing it restarts the
     player, see FrameRuntime.set_buffer_kb)
   - "Track title", "Artist", "Album" and "Sendspin pairing code" sensors, as Sendspin's ESPHome
     players have them
@@ -91,6 +91,12 @@ class Entity:
         for value, text in self.to_payload.items():
             if payload == text or (isinstance(value, str) and payload.lower() == value):
                 return value
+        ints = [v for v in self.to_payload if type(v) is int]
+        if self.component == "select" and ints:
+            # A plain number (e.g. the state of the number entity this used to be): the closest
+            # choice.
+            n = int(float(payload))  # ValueError on garbage
+            return min(ints, key=lambda v: abs(v - n))
         raise ValueError(payload)
 
     def state_payload(self) -> str | None:
@@ -138,12 +144,25 @@ def make_party_entity(get: Callable[[], bool], set_: Callable[[bool], None]) -> 
                   {True: "ON", False: "OFF"}, get, set_)
 
 
+# The choices of the "Audio buffer" select, in kB (0 = sendspin's own 32 MB).
+BUFFER_CHOICES_KB = (256, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 0)
+
+
+def buffer_label(kb: int) -> str:
+    return "Sendspin default (32 MB)" if kb == 0 else f"{kb} kB"
+
+
 def make_buffer_entity(get: Callable[[], int], set_: Callable[[int], None]) -> Entity:
-    """How much audio (kB) Music Assistant may send ahead (sendspin.buffer_kb); 0 = sendspin's
-    own 32 MB."""
-    return Entity("audio_buffer", "number", "Audio buffer", "mdi:tray-full", get=get, set=set_,
-                  extra={"entity_category": "config", "unit_of_measurement": "kB",
-                         "min": 0, "max": 32768, "step": 256, "mode": "box"})
+    """How much audio (kB) Music Assistant may send ahead (sendspin.buffer_kb), as a drop-down
+    list. A current value that isn't one of the choices (from the config) is added to them."""
+    choices = sorted(set(BUFFER_CHOICES_KB) | {get()}, key=lambda kb: kb or 1 << 30)
+    return Entity("audio_buffer", "select", "Audio buffer", "mdi:tray-full",
+                  {kb: buffer_label(kb) for kb in choices}, get, set_,
+                  extra={"entity_category": "config"})
+
+
+# Discovery configs of earlier versions, (component, key): removed from Home Assistant.
+OBSOLETE_DISCOVERY = [("number", "audio_buffer")]  # now a select
 
 
 def make_media_entities(get: Callable[[str], str | None]) -> list[Entity]:
@@ -371,6 +390,9 @@ class MqttBridge:
         self._restored = True
 
     async def _announce(self, client: aiomqtt.Client) -> None:
+        for component, key in OBSOLETE_DISCOVERY:
+            topic = f"{self.cfg.discovery_prefix}/{component}/{self.id}/{key}/config"
+            await client.publish(topic, b"", qos=1, retain=True)  # empty: entity removed
         for e in self.entities:
             await client.publish(self.discovery_topic(e), self.discovery_payload(e),
                                  qos=1, retain=True)

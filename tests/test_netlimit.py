@@ -126,13 +126,22 @@ def test_audio_buffer_entity_and_restart(tmp_path, monkeypatch):
     rt = daemon.FrameRuntime(FrameConfig())
     rt.state_dir = tmp_path
     e = make_buffer_entity(lambda: rt.buffer_kb, rt.set_buffer_kb)
-    p = json.loads(MqttBridge(MqttConfig(host="x"), "TV", [e]).discovery_payload(e))
+    bridge = MqttBridge(MqttConfig(host="x"), "TV", [e])
+    p = json.loads(bridge.discovery_payload(e))
+    assert bridge.discovery_topic(e) == "homeassistant/select/tv/audio_buffer/config"
     assert p["command_topic"] == "sendspin_frame/tv/audio_buffer/set"
-    assert (p["min"], p["max"], p["step"], p["unit_of_measurement"]) == (0, 32768, 256, "kB")
-    assert e.restorable and e.state_payload() == "1536"
-    assert e.parse("3072.0") == 3072
+    assert p["options"][0] == "256 kB" and p["options"][-1] == "Sendspin default (32 MB)"
+    assert e.restorable and e.state_payload() == "1536 kB"
+    assert e.parse("3072 kB") == 3072 and e.parse("Sendspin default (32 MB)") == 0
+    # The retained state of the former number entity: the closest choice.
+    assert e.parse("3072.0") == 3072 and e.parse("3000") == 3072
     with pytest.raises(ValueError):
         e.parse("lots")
+    # A configured value outside the list becomes a choice too, in size order.
+    odd = make_buffer_entity(lambda: 1000, lambda _kb: None)
+    labels = list(odd.to_payload.values())
+    assert labels.index("1000 kB") == labels.index("768 kB") + 1
+    assert odd.state_payload() == "1000 kB"
 
     kills = []
     monkeypatch.setattr(daemon.os, "kill", lambda *a: kills.append(a))

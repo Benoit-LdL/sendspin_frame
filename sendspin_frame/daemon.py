@@ -333,7 +333,7 @@ class FrameRuntime:
             logger.info("Audio buffer: %d kB (set in Home Assistant)", self.buffer_kb)
 
     def set_buffer_kb(self, kb: int) -> None:
-        """The "Audio buffer" number in Home Assistant. The size goes to the server when the
+        """The "Audio buffer" select in Home Assistant. The size goes to the server when the
         player connects, so once connected a change means a restart of sendspin-frame."""
         kb = max(0, min(32768, int(kb)))
         if kb == self.buffer_kb:

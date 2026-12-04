@@ -185,10 +185,11 @@ services → MQTT**, with:
   screen, on the cover, photo and clock screens (see *Party QR code* below).
 - **Photo Frames URL** (under *Configuration*): the slideshow's public Photo Frames link. A new
   URL takes effect straight away, no restart needed; clear it to turn the slideshow off.
-- **Audio buffer** (under *Configuration*, in kB): how much audio Music Assistant may send
-  ahead (see *WiFi* below; 0 = sendspin's own 32 MB). The size is part of the player's
-  greeting to Music Assistant, so a change restarts sendspin-frame (the music on this player
-  stops for about 10 seconds).
+- **Audio buffer** (under *Configuration*, a list from 256 kB to 16384 kB): how much audio
+  Music Assistant may send ahead (see *WiFi* below; *Sendspin default* = sendspin's own
+  32 MB). A `sendspin.buffer_kb` that isn't in the list is added to it. The size is part of
+  the player's greeting to Music Assistant, so a change restarts sendspin-frame (the music on
+  this player stops for about 10 seconds).
 
 These five are kept across restarts and can be used in automations, for example the slideshow
 only during the evening. `now_playing.screen`, `display.show_stats`, `party.show_qr`,
