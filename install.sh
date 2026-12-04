@@ -35,9 +35,22 @@ if [[ "$(uname -m)" != "aarch64" ]]; then
     exit 1
 fi
 
-say "Installing system packages"
-apt-get update -qq
-apt-get install -y -qq libportaudio2 alsa-utils fonts-dejavu-core curl unzip ca-certificates     git sudo
+# apt reads all of Debian's package lists, ~30 s a time on a Zero 2 W: only when something is
+# missing (a first install, or a new dependency), not on every update.
+APT_PACKAGES=(libportaudio2 alsa-utils fonts-dejavu-core curl unzip ca-certificates git sudo)
+missing=()
+for pkg in "${APT_PACKAGES[@]}"; do
+    if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+        missing+=("$pkg")
+    fi
+done
+if ((${#missing[@]})); then
+    say "Installing system packages: ${missing[*]}"
+    apt-get update -qq
+    apt-get install -y -qq "${missing[@]}"
+else
+    say "System packages: already installed"
+fi
 
 if ! command -v uv >/dev/null 2>&1; then
     say "Installing uv (Python package manager)"
@@ -117,12 +130,22 @@ else
 fi
 
 say "Setting up the systemd service"
-cp "$APP_DIR/systemd/sendspin-frame.service" /etc/systemd/system/
+# Every systemctl call that changes units makes systemd reload (~4 s on a Zero 2 W): each one
+# only when there's something to change.
+UNIT_FILE=/etc/systemd/system/sendspin-frame.service
+if ! cmp -s "$APP_DIR/systemd/sendspin-frame.service" "$UNIT_FILE"; then
+    cp "$APP_DIR/systemd/sendspin-frame.service" "$UNIT_FILE"
+    systemctl daemon-reload
+fi
 # The screen belongs to sendspin-frame now: no login prompt on the HDMI console.
 # (SSH is unaffected. Undo with: sudo systemctl enable --now getty@tty1)
-systemctl disable --now getty@tty1.service >/dev/null 2>&1 || true
-systemctl daemon-reload
-systemctl enable sendspin-frame.service >/dev/null
+if systemctl is-enabled --quiet getty@tty1.service 2>/dev/null ||
+        systemctl is-active --quiet getty@tty1.service 2>/dev/null; then
+    systemctl disable --now getty@tty1.service >/dev/null 2>&1 || true
+fi
+if ! systemctl is-enabled --quiet sendspin-frame.service 2>/dev/null; then
+    systemctl enable sendspin-frame.service >/dev/null
+fi
 
 if [[ $BOOT_TWEAKS -eq 1 ]]; then
     CMDLINE=/boot/firmware/cmdline.txt

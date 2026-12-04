@@ -317,3 +317,76 @@ def test_check_sendspin_spots_missing_hooks(monkeypatch, caplog):
     with caplog.at_level("ERROR"):
         assert not daemon.check_sendspin()
     assert "_gone_in_a_new_release" in caplog.text and "sendspin==" in caplog.text
+
+
+UV_DRY_RUN = textwrap.dedent("""\
+    Using Python 3.13.5 environment at: /opt/sendspin-frame/.venv
+    Resolved 43 packages in 5.94s
+    Would download 2 packages
+    Would uninstall 2 packages
+    Would install 2 packages
+     - pillow==11.0.0
+     + pillow==11.1.0
+     - sendspin-frame==0.1.0 (from file:///opt/sendspin-frame)
+     + sendspin-frame @ file:///opt/sendspin-frame
+""")
+
+
+def test_helper_counts_only_what_an_update_would_install():
+    """sendspin 9.1.0 asks for aiosendspin~=10.2.2: a newer aiosendspin waits for sendspin."""
+    installable = helper.parse_dry_run(UV_DRY_RUN)
+    assert installable == {"pillow": "11.1.0"}  # not sendspin-frame itself
+    listing = [
+        {"name": "aiosendspin", "version": "10.2.2", "latest_version": "12.1.1"},
+        {"name": "aiosendspin-mpris", "version": "2.1.1", "latest_version": "3.0.0"},
+        {"name": "pillow", "version": "11.0.0", "latest_version": "12.0.0"},
+        {"name": "numpy", "version": "2.0.0", "latest_version": "2.1.0"},  # held back
+    ]
+    # Python packages: the version the update would install, held-back ones left out.
+    assert helper.outdated_python_packages(listing, set(), installable) == [
+        {"name": "pillow", "installed": "11.0.0", "latest": "11.1.0"}]
+    installed = {"sendspin": "9.1.0", "aiosendspin": "10.2.2", "aiosendspin_mpris": "2.1.1"}
+    pkgs = helper.sendspin_packages(installed, listing, installable)
+    assert pkgs[0] == {"name": "aiosendspin", "installed": "10.2.2", "latest": "12.1.1",
+                       "installable": None}
+    r = Report.from_dict({"sendspin": {"packages": pkgs}})
+    assert r.sendspin_count == 0
+    assert [p["name"] for p in r.sendspin_waiting] == ["aiosendspin", "aiosendspin_mpris"]
+    m = UpdateManager(UpdatesConfig(), ["true"])
+    m.report = r
+    attrs = m.sendspin_attributes()
+    assert attrs["packages"] == [] and attrs["waiting_for_sendspin"] == [
+        "aiosendspin 10.2.2 -> 12.1.1", "aiosendspin_mpris 2.1.1 -> 3.0.0"]
+    # A newer sendspin that allows a newer library: counted, at the version it would get.
+    pkgs[0]["installable"] = "11.0.0"
+    r = Report.from_dict({"sendspin": {"packages": pkgs}})
+    assert r.sendspin_count == 1 and r.sendspin_outdated[0]["latest"] == "11.0.0"
+    assert [p["name"] for p in r.sendspin_waiting] == ["aiosendspin", "aiosendspin_mpris"]
+
+
+def test_helper_check_survives_a_failed_dry_run(monkeypatch):
+    def fail():
+        raise helper.subprocess.CalledProcessError(2, ["uv"], stderr="network down")
+
+    monkeypatch.setattr(helper, "read_update_conf", lambda: {})
+    monkeypatch.setattr(helper, "check_system", lambda: {"packages": []})
+    monkeypatch.setattr(helper, "outdated_listing", lambda: [
+        {"name": "pillow", "version": "1", "latest_version": "2"}])
+    monkeypatch.setattr(helper, "installable_upgrades", fail)
+    report = helper.check()
+    assert report["python"]["packages"] == [{"name": "pillow", "installed": "1", "latest": "2"}]
+    assert any(e.startswith("upgrades:") and "network down" in e for e in report["errors"])
+
+
+def test_manager_restart_during_update_is_not_a_failure(monkeypatch):
+    """The restart at the end of an update stops us (SIGTERM) while we follow it."""
+    import signal
+
+    m = UpdateManager(UpdatesConfig(), ["true"])
+
+    async def stopped(action, timeout, on_line=None):
+        return -signal.SIGTERM, "", ""
+
+    monkeypatch.setattr(m, "_helper", stopped)
+    assert not asyncio.run(m.update("app"))
+    assert m.status_text() == "Idle" and m.error is None

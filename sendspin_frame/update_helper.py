@@ -64,6 +64,9 @@ SENDSPIN_PREFIXES = ("sendspin", "aiosendspin")
 # The sendspin requirement in a pyproject.toml: "sendspin==9.1.0" (any operator).
 _SENDSPIN_REQ_RE = re.compile(r"""["'](sendspin\s*(?:===|[=<>~!]=?)[^"';,]*)""")
 
+# `uv pip install --dry-run` lines for what it would install: " + aiosendspin==12.1.1".
+_DRY_RUN_RE = re.compile(r"^\s*\+\s+([A-Za-z0-9._-]+)==(\S+)\s*$")
+
 # `apt-get -s full-upgrade` lines: "Inst libc6 [2.36-9] (2.36-9+deb12u4 Debian:12.4 [arm64])".
 # New dependencies have no "[old]" part.
 _INST_RE = re.compile(r"^Inst (\S+)(?: \[([^\]]*)\])? \((\S+)")
@@ -117,27 +120,54 @@ def is_sendspin_package(name: str) -> bool:
     return n != DIST_NAME and n.startswith(SENDSPIN_PREFIXES)
 
 
-def outdated_python_packages(listing: list[dict[str, Any]], pinned: set[str]) -> list[dict]:
+def parse_dry_run(text: str) -> dict[str, str]:
+    """What `uv pip install --dry-run` would install: normalized name -> version (not
+    sendspin-frame itself, which it always rebuilds)."""
+    found = {}
+    for line in text.splitlines():
+        m = _DRY_RUN_RE.match(line)
+        if m and normalize(m.group(1)) != DIST_NAME:
+            found[normalize(m.group(1))] = m.group(2)
+    return found
+
+
+def outdated_python_packages(listing: list[dict[str, Any]], pinned: set[str],
+                             installable: dict[str, str] | None = None) -> list[dict]:
     """Keep what `uv pip install --upgrade` would actually change (not pins, not ourselves, not
-    the Sendspin packages: see `sendspin_packages`)."""
+    the Sendspin packages: see `sendspin_packages`). `installable` (see `installable_upgrades`):
+    only those, at the version they'd get; None = every newer release (no dry run)."""
     skip = pinned | {DIST_NAME}
-    return [
-        {"name": p["name"], "installed": p.get("version"), "latest": p.get("latest_version")}
-        for p in listing
-        if normalize(p.get("name", "")) not in skip and not is_sendspin_package(p.get("name", ""))
-    ]
+    out = []
+    for p in listing:
+        name = normalize(p.get("name", ""))
+        if name in skip or is_sendspin_package(name):
+            continue
+        latest = p.get("latest_version")
+        if installable is not None:
+            if name not in installable:
+                continue  # held back by another package's requirement
+            latest = installable[name]
+        out.append({"name": p["name"], "installed": p.get("version"), "latest": latest})
+    return out
 
 
-def sendspin_packages(installed: dict[str, str],
-                      listing: list[dict[str, Any]]) -> list[dict[str, str | None]]:
+def sendspin_packages(installed: dict[str, str], listing: list[dict[str, Any]],
+                      installable: dict[str, str] | None = None) -> list[dict[str, str | None]]:
     """Every installed Sendspin package with its newest release (`installed`: name -> version;
-    `listing`: `uv pip list --outdated`, so a package missing there is up to date)."""
+    `listing`: `uv pip list --outdated`, so a package missing there is up to date). With
+    `installable` (see `installable_upgrades`), also the version an update would install
+    ("installable", None = none: a newer release waits for a sendspin that allows it)."""
     newest = {normalize(p.get("name", "")): p.get("latest_version") for p in listing}
-    return [
-        {"name": name, "installed": ver, "latest": newest.get(normalize(name)) or ver}
-        for name, ver in sorted(installed.items(), key=lambda kv: normalize(kv[0]))
-        if is_sendspin_package(name)
-    ]
+    out: list[dict[str, str | None]] = []
+    for name, ver in sorted(installed.items(), key=lambda kv: normalize(kv[0])):
+        if not is_sendspin_package(name):
+            continue
+        entry: dict[str, str | None] = {"name": name, "installed": ver,
+                                        "latest": newest.get(normalize(name)) or ver}
+        if installable is not None:
+            entry["installable"] = installable.get(normalize(name))
+        out.append(entry)
+    return out
 
 
 def sendspin_requirement(text: str) -> str | None:
@@ -184,15 +214,26 @@ def outdated_listing() -> list[dict[str, Any]]:
     return json.loads(out or "[]")
 
 
-def check_python(listing: list[dict[str, Any]]) -> dict[str, Any]:
+def installable_upgrades() -> dict[str, str]:
+    """What "Update sendspin-frame" would install now: a dry run of the `uv pip install
+    --upgrade` of install.sh. Newer releases that another package doesn't allow (sendspin pins
+    its own libraries) are left out, unlike in `uv pip list --outdated`."""
+    proc = run([uv_path(), "pip", "install", "--dry-run", "--upgrade",
+                "--python", str(VENV_PYTHON), str(APP_DIR)], capture=True)
+    return parse_dry_run(f"{proc.stdout}\n{proc.stderr}")
+
+
+def check_python(listing: list[dict[str, Any]],
+                 installable: dict[str, str] | None = None) -> dict[str, Any]:
     try:
         pinned = exact_pins(requires(DIST_NAME))
     except PackageNotFoundError:
         pinned = set()
-    return {"packages": outdated_python_packages(listing, pinned)}
+    return {"packages": outdated_python_packages(listing, pinned, installable)}
 
 
-def check_sendspin(listing: list[dict[str, Any]], conf: dict[str, str]) -> dict[str, Any]:
+def check_sendspin(listing: list[dict[str, Any]], conf: dict[str, str],
+                   installable: dict[str, str] | None = None) -> dict[str, Any]:
     """The Sendspin packages: installed and newest versions, how sendspin-frame pins sendspin
     now, and how the newest sendspin-frame on the update branch pins it (a newer pin there is
     what "Update sendspin-frame" would install)."""
@@ -210,7 +251,7 @@ def check_sendspin(listing: list[dict[str, Any]], conf: dict[str, str]) -> dict[
             latest_required = sendspin_requirement(git("show", f"origin/{branch}:pyproject.toml"))
         except subprocess.CalledProcessError:
             pass
-    return {"packages": sendspin_packages(installed, listing), "required": required,
+    return {"packages": sendspin_packages(installed, listing, installable), "required": required,
             "latest_required": latest_required}
 
 
@@ -255,30 +296,40 @@ def check() -> dict[str, Any]:
                               "errors": []}
     conf = read_update_conf()
     listing: list[dict[str, Any]] | None = None
+    installable: dict[str, str] | None = None
 
     def python() -> dict[str, Any]:
-        nonlocal listing
+        nonlocal listing, installable
         listing = outdated_listing()
-        return check_python(listing)
+        try:
+            installable = installable_upgrades()
+        except (subprocess.CalledProcessError, OSError) as exc:
+            # Without the dry run: count every newer release, as before.
+            report["errors"].append(f"upgrades: {_error_text(exc)}")
+        return check_python(listing, installable)
 
     def sendspin() -> dict[str, Any] | None:
         # After "app": that one fetches the newest sendspin-frame, for its sendspin pin.
         if listing is None:
             raise ValueError("no package listing (see the python error)")
-        return check_sendspin(listing, conf)
+        return check_sendspin(listing, conf, installable)
 
     for key, fn in (("system", check_system), ("python", python),
                     ("app", lambda: check_app(conf)), ("sendspin", sendspin)):
         try:
             report[key] = fn()
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:
-            msg = str(exc)
-            if isinstance(exc, subprocess.CalledProcessError):
-                tail = (exc.stderr or exc.stdout or "").strip().splitlines()
-                if tail:
-                    msg += f": {tail[-1].strip()}"
-            report["errors"].append(f"{key}: {msg}")
+            report["errors"].append(f"{key}: {_error_text(exc)}")
     return report
+
+
+def _error_text(exc: Exception) -> str:
+    msg = str(exc)
+    if isinstance(exc, subprocess.CalledProcessError):
+        tail = (exc.stderr or exc.stdout or "").strip().splitlines()
+        if tail:
+            msg += f": {tail[-1].strip()}"
+    return msg
 
 
 # --------------------------------------------------------------------------- updates

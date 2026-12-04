@@ -272,17 +272,19 @@ The same device also gets (switch off with `updates.enabled = false`):
 - **System package updates**: how many Raspberry Pi OS packages `apt` can upgrade. The
   attributes list them, and say whether a reboot is required.
 - **sendspin-frame updates**: how many things the *Update sendspin-frame* button would change:
-  the Python packages in the app's venv that have a newer allowed version, plus one when there
-  are new commits on the branch you installed from. The attributes list the packages, the
-  installed and latest commit, and the latest commit message. The Sendspin packages are not
-  counted here (see the next sensor).
+  the Python packages in the app's venv that the update would upgrade (a dry run of its
+  `uv pip install --upgrade`, so a release that another package doesn't allow yet isn't
+  counted), plus one when there are new commits on the branch you installed from. The
+  attributes list the packages, the installed and latest commit, and the latest commit
+  message. The Sendspin packages are not counted here (see the next sensor).
 - **Sendspin updates**: how many of the Sendspin packages (`sendspin`, the audio player at the
-  heart of all this, and its protocol libraries `aiosendspin`, `aiosendspin-mpris`) have a
-  newer release on PyPI. *Update sendspin-frame* installs the newest `sendspin`. The libraries
-  follow what that `sendspin` release asks for (`sendspin` 9.1.0 wants `aiosendspin` 10.2.x),
-  so a newer library shows here until a `sendspin` release moves to it. The attributes list
-  the installed and latest versions, and the `sendspin` requirement of the installed
-  sendspin-frame and of the newest one on GitHub.
+  heart of all this, and its protocol libraries `aiosendspin`, `aiosendspin-mpris`)
+  *Update sendspin-frame* would upgrade. It installs the newest `sendspin`; the libraries
+  follow what that `sendspin` release asks for (`sendspin` 9.1.0 wants `aiosendspin` 10.2.x).
+  A newer library that `sendspin` doesn't allow yet isn't counted: it's listed in the
+  `waiting_for_sendspin` attribute until a `sendspin` release moves to it. The other
+  attributes list the installed and latest versions, and the `sendspin` requirement of the
+  installed sendspin-frame and of the newest one on GitHub.
 - **Update status** (diagnostic): *Idle*, *Checking*, *Updating ...* or *Failed*, with the time
   of the last check and the error if there was one.
 - Buttons **Check for updates**, **Update system packages** (`apt-get full-upgrade` and

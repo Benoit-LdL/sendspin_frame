@@ -162,6 +162,20 @@ docs/screenshots/            README screenshots
   1080p each code is then ~250 px (6-7 px per module). Below ~480 px screen height two codes are
   too small to scan (documented). Checked with preview renders and tests; **not yet scanned from
   the real screen.**
+- Faster updates, honest counts (2026-12-04). A "sendspin-frame" update took ~65 s on the
+  Zero 2 W: 33 s of `apt-get update` + `install` of packages that were already there (apt
+  reads all package lists, ~30 s a time) and 12 s for three systemd reloads (~4 s each:
+  `disable --now getty`, `daemon-reload`, `enable`). install.sh now checks the packages with
+  `dpkg-query` and only runs apt for missing ones (so "all" no longer refreshes the lists
+  twice), copies the unit + `daemon-reload` only when it changed, and disables / enables only
+  when needed. "Sendspin updates" stayed at 2 forever: it counted aiosendspin 12.1.1 /
+  aiosendspin-mpris 3.0.0 although sendspin 9.1.0 (the newest) wants `~=10.2.2` / `~=2.1.1`.
+  The check now asks `uv pip install --dry-run --upgrade` (what install.sh runs, ~10 s on the
+  Zero) what an update would install: `installable` per Sendspin package, held-back releases
+  in the `waiting_for_sendspin` attribute; the Python package count uses it too (without the
+  dry run, e.g. offline: the old count, plus an `upgrades:` check error). The restart at the
+  end of an update stops the process that follows it (SIGTERM, exit -15): no longer reported
+  as "update failed", since the update runs in its own unit and goes on.
 - Debloat (2026-11-30), because the Zero 2 W felt laggy: `bin/sendspin-frame-debloat`, run by
   install.sh (so also by every "Update sendspin-frame"). It masks bluetooth + hciuart (and adds
   `dtoverlay=disable-bt` to config.txt, in a marked block that `--undo` removes), ModemManager,

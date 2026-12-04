@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import signal
 import time
 from collections import deque
 from collections.abc import Callable
@@ -93,11 +94,26 @@ class Report:
 
     @property
     def sendspin_outdated(self) -> list[dict[str, Any]] | None:
-        """The Sendspin packages with a newer release (None = unknown)."""
+        """The Sendspin packages that "Update sendspin-frame" would upgrade, with the version
+        it would install as "latest" (None = unknown)."""
         if self.sendspin is None:
             return None
-        return [p for p in self.sendspin.get("packages") or []
-                if p.get("latest") and p.get("latest") != p.get("installed")]
+        out = []
+        for p in self.sendspin.get("packages") or []:
+            if "installable" not in p:  # no dry run in the check: every newer release
+                if p.get("latest") and p.get("latest") != p.get("installed"):
+                    out.append(p)
+            elif p["installable"] and p["installable"] != p.get("installed"):
+                out.append({**p, "latest": p["installable"]})
+        return out
+
+    @property
+    def sendspin_waiting(self) -> list[dict[str, Any]]:
+        """Newer Sendspin releases that no update can install yet: the installed sendspin
+        (already the newest) asks for older versions of its libraries."""
+        return [p for p in (self.sendspin or {}).get("packages") or []
+                if "installable" in p and p.get("latest")
+                and p.get("latest") not in (p.get("installed"), p.get("installable"))]
 
     @property
     def sendspin_count(self) -> int | None:
@@ -176,6 +192,8 @@ class UpdateManager:
         required, latest_required = info.get("required"), info.get("latest_required")
         return {
             "packages": [_fmt(p) for p in (r.sendspin_outdated or [])] if r else [],
+            # Newer releases that wait for a sendspin release that allows them.
+            "waiting_for_sendspin": [_fmt(p) for p in r.sendspin_waiting] if r else [],
             "installed": {p["name"]: p.get("installed") for p in pkgs if p.get("name")},
             "installed_version": main.get("installed"),
             "latest_version": main.get("latest"),
@@ -301,13 +319,15 @@ class UpdateManager:
             for e in self.report.errors:
                 logger.warning("Updates: check: %s", e)
             r = self.report
+            waiting = ", ".join(_fmt(p) for p in r.sendspin_waiting)
             logger.info("Updates: %s system package(s), %s Python package(s), app %s, "
-                        "Sendspin: %s",
+                        "Sendspin: %s%s",
                         "?" if r.system is None else r.system_count,
                         "?" if r.python is None else len(r.python),
                         f"{r.app_behind} commit(s) behind" if r.app else "n/a",
                         "?" if r.sendspin_outdated is None
-                        else ", ".join(_fmt(p) for p in r.sendspin_outdated) or "up to date")
+                        else ", ".join(_fmt(p) for p in r.sendspin_outdated) or "up to date",
+                        f" (waiting for a newer sendspin: {waiting})" if waiting else "")
             self._set_status("idle")
             return True
 
@@ -321,9 +341,15 @@ class UpdateManager:
             self._set_status(f"updating_{what}")
             logger.info("Updates: starting '%s' update", what)
             code, out, err = await self._helper(what, UPDATE_TIMEOUT_S, self._console_line)
+            if code == -signal.SIGTERM:
+                # We only follow the update: it runs in a unit of its own and goes on. This is
+                # sendspin-frame stopping, normally the restart at the end of an "app" update;
+                # the new instance checks again.
+                logger.info("Updates: sendspin-frame is stopping, the '%s' update goes on "
+                            "without us", what)
+                self._set_status("idle")
+                return False
             if code != 0:
-                # After an "app" update the service is restarted, which also ends up here;
-                # the new instance then does its own check.
                 self._set_status("failed", f"{what} update failed: {err or out or f'exit {code}'}")
                 self._console_end("failed")
                 return False
