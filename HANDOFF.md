@@ -140,13 +140,28 @@ docs/screenshots/            README screenshots
   `ma_api.py` asks `party/url` (the plugin reuses its join code until it expires, so asking
   every 5 min is safe and picks up a new one) and `party/config` (`party_name`, `qr_text`),
   again on `providers_updated`. Error 12 (unknown command) = no Party plugin, None = guest
-  access off: the card then says why (`PartyQr(url=None, text=...)`). Screen message `party` ->
+  access off: the card then says why (`party_unavailable(...)`). Screen message `party` ->
   `Snapshot.party` -> part of the scene key, so a change rebuilds the scene; the renderer
-  draws the card into the scene base (`Renderer.draw_party`, `party_box`) and moves the cover
+  draws the card into the scene base (`Renderer.draw_qr_cards`, `qr_box`) and moves the cover
   / text and the clock left of it. QR with `segno` (new dependency, pure Python), drawn by
   Pillow at whole pixels per module with a 4-module quiet zone. The code keeps the screen on
   (night mode, blank idle). Checked with preview renders; **not yet tried against a real Music
   Assistant or scanned from a real screen.**
+- WiFi QR code (2026-12-04): a second card, `WIFI:T:WPA;S:<ssid>;P:<password>;;` (`wifi_qr.py`,
+  escapes `\ ; , : "`), from `[wifi]` in the config, switched by "WiFi QR code on screen" in
+  Home Assistant (`make_wifi_entities`, `FrameRuntime.set_wifi_qr`) or `wifi.show_qr`. The
+  network name and password are also Home Assistant texts ("WiFi QR network name", "WiFi QR
+  password", `mode: password` so HA shows dots; `FrameRuntime.set_wifi_ssid` /
+  `set_wifi_password` on a copy of `cfg.wifi`). `Entity.secret`: the value is never logged
+  (also not by the MQTT restore) and not stripped. The password is plain text on the broker
+  (retained); the user is fine with that for a guest network. `PartyQr` became the generic
+  `QrCard(data, title, text)`; `Snapshot.qr_cards` is (wifi, party) without the ones that are
+  off, and replaces `snap.party` in the scene keys, the renderer calls and the keep-the-screen-on
+  rule. `Renderer._qr_column` stacks the cards in the centre-right; two cards are shrunk to the
+  room of one card (code + title + two text lines), so the rest of the layout doesn't move. At
+  1080p each code is then ~250 px (6-7 px per module). Below ~480 px screen height two codes are
+  too small to scan (documented). Checked with preview renders and tests; **not yet scanned from
+  the real screen.**
 - Debloat (2026-11-30), because the Zero 2 W felt laggy: `bin/sendspin-frame-debloat`, run by
   install.sh (so also by every "Update sendspin-frame"). It masks bluetooth + hciuart (and adds
   `dtoverlay=disable-bt` to config.txt, in a marked block that `--undo` removes), ModemManager,

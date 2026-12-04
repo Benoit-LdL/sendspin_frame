@@ -5,6 +5,8 @@ Creates a device with:
   - a "System stats on screen" switch (CPU / RAM / temperature overlay)
   - a "Photo Frames URL" text (the slideshow's public Photo Frames link)
   - a "Party QR code on screen" switch (the guest QR code of Music Assistant's Party plugin)
+  - a "WiFi QR code on screen" switch (logs guests' phones in to a WiFi network), with
+    "WiFi QR network name" and "WiFi QR password" texts (the password as dots)
   - an "Audio buffer" select (kB Music Assistant may send ahead; changing it restarts the
     player, see FrameRuntime.set_buffer_kb)
   - "Track title", "Artist", "Album" and "Sendspin pairing code" sensors, as Sendspin's ESPHome
@@ -60,6 +62,7 @@ class Entity:
     Home Assistant shows as unknown) and optionally `attributes`.
     button: `press`.
     `extra` holds more discovery options (unit_of_measurement, entity_category, ...).
+    `secret`: a text whose value never goes to the log (a password), kept exactly as typed.
     """
 
     key: str  # topic part and unique-id suffix
@@ -73,6 +76,7 @@ class Entity:
     attributes: Callable[[], dict[str, Any]] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     publish_none: bool = False
+    secret: bool = False
 
     @property
     def restorable(self) -> bool:
@@ -85,7 +89,7 @@ class Entity:
 
     def parse(self, payload: str) -> Any:
         if self.component == "text":
-            return payload.strip()
+            return payload if self.secret else payload.strip()
         if self.component == "number":
             return int(float(payload))  # ValueError on garbage, like an unknown option
         for value, text in self.to_payload.items():
@@ -142,6 +146,24 @@ def make_party_entity(get: Callable[[], bool], set_: Callable[[bool], None]) -> 
     """The guest QR code of Music Assistant's Party plugin, in the centre-right of the screen."""
     return Entity("party_qr", "switch", "Party QR code on screen", "mdi:qrcode",
                   {True: "ON", False: "OFF"}, get, set_)
+
+
+def make_wifi_entities(get_show: Callable[[], bool], set_show: Callable[[bool], None],
+                       get_ssid: Callable[[], str], set_ssid: Callable[[str], None],
+                       get_password: Callable[[], str],
+                       set_password: Callable[[str], None]) -> list[Entity]:
+    """The QR code that logs guests' phones in to the WiFi, in the centre-right of the screen,
+    and the network it's for. The password shows as dots in Home Assistant."""
+    return [
+        Entity("wifi_qr", "switch", "WiFi QR code on screen", "mdi:wifi",
+               {True: "ON", False: "OFF"}, get_show, set_show),
+        # max: a WiFi name is at most 32 bytes, a WPA password at most 63 characters.
+        Entity("wifi_ssid", "text", "WiFi QR network name", "mdi:wifi-settings",
+               get=get_ssid, set=set_ssid, extra={"entity_category": "config", "max": 32}),
+        Entity("wifi_password", "text", "WiFi QR password", "mdi:wifi-lock",
+               get=get_password, set=set_password, secret=True,
+               extra={"entity_category": "config", "max": 63, "mode": "password"}),
+    ]
 
 
 # The choices of the "Audio buffer" select, in kB (0 = sendspin's own 32 MB).
@@ -378,7 +400,8 @@ class MqttBridge:
                     with contextlib.suppress(ValueError):
                         value = e.parse(bytes(msg.payload or b"").decode(errors="replace"))
                         if value != e.get():
-                            logger.info("MQTT: restoring %s: %s", e.key, value)
+                            logger.info("MQTT: restoring %s: %s", e.key,
+                                        "(hidden)" if e.secret else value)
                             e.set(value)
                     if not pending:
                         break

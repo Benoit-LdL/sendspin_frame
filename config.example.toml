@@ -147,6 +147,22 @@ url = ""
 # show with the code. Without Remote Access in Music Assistant, guests must be on your WiFi.
 show_qr = false
 
+[wifi]
+# A QR code that logs guests' phones in to this WiFi network (camera > "Join"), in the
+# centre-right of the screen, above the Party QR code when both are on. Also a switch in Home
+# Assistant ("WiFi QR code on screen"), which wins over show_qr, as do its "WiFi QR network
+# name" and "WiFi QR password" over ssid and password. The password is never logged, but it is
+# readable on the screen and over MQTT: use a guest network.
+show_qr = false
+ssid = ""
+password = ""
+# "WPA" (WPA, WPA2 and WPA3 Personal), "WEP" or "nopass" (an open network).
+security = "WPA"
+# true if the network doesn't broadcast its name.
+hidden = false
+# Also write the password under the code, for guests who can't scan it.
+show_password = true
+
 [style]
 # Custom fonts (otherwise Inter, then DejaVu Sans).
 font_regular = ""

@@ -22,7 +22,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from .config import FrameConfig, StyleConfig
-from .state import PartyQr, Photo, Track
+from .state import Photo, QrCard, Track
 
 logger = logging.getLogger(__name__)
 
@@ -420,21 +420,21 @@ class Renderer:
     def now_playing(self, track: Track, art: Image.Image | None, art_serial: int,
                     paused_fn: Callable[[], bool],
                     live_track: Callable[[], Track | None] | None = None,
-                    connected: bool | None = None, party: PartyQr | None = None) -> Scene:
+                    connected: bool | None = None, cards: tuple[QrCard, ...] = ()) -> Scene:
         """`live_track` returns the latest metadata of the same song (seek / pause updates).
         `connected`: draw the Music Assistant status badge (None = don't).
-        `party`: the Party QR code in the centre-right (cover and text move over for it)."""
+        `cards`: QR codes (WiFi, Party) in the centre-right (cover and text move over)."""
         W, H = self.size
         np_cfg = self.cfg.now_playing
         m = int(min(W, H) * 0.085)
-        # With the QR code: landscape has cover, text, code side by side; portrait has the cover
-        # left of the code, the text under both.
-        squeeze = party is not None
+        # With QR codes: landscape has cover, text, codes side by side; portrait has the cover
+        # left of the codes, the text under both.
+        squeeze = bool(cards)
         text_top = 0  # portrait: the text goes under this
 
         if self.portrait:
-            if party is not None:
-                px0, py0, _, py1 = self.party_box(party)
+            if cards:
+                px0, py0, _, py1 = self.qr_box(cards)
                 art_size = int(min(px0 - m * 1.5, H * 0.55))
                 art_box = (m, (py0 + py1 - art_size) // 2)
                 text_top = max(py1, art_box[1] + art_size)
@@ -447,7 +447,7 @@ class Renderer:
             art_size = int(min(H - 2 * m, W * (0.27 if squeeze else 0.46)))
             art_box = (int(m * 1.1), (H - art_size) // 2)
             text_x = art_box[0] + art_size + int(m * 0.95)
-            right = self.party_box(party)[0] - int(m * 0.6) if squeeze else W - m
+            right = self.qr_box(cards)[0] - int(m * 0.6) if squeeze else W - m
             text_w, align = right - text_x, "left"
 
         seed = f"{track.album or ''}{track.title or ''}"
@@ -565,22 +565,22 @@ class Renderer:
         show_status = self.cfg.photos.show_status and connected is not None
         if show_status:
             self._paste_badge(base, bool(connected))
-        if party is not None:
-            self.draw_party(base, party)
+        if cards:
+            self.draw_qr_cards(base, cards)
 
         key = ("np", track.content_key(), art_serial, connected if show_status else None,
-               self.size, party)
+               self.size, cards)
         return Scene(key, base, dyn_box, draw_dynamic, dynamic_key)
 
     # ---------------------------------------------------------------------- photo
 
     def photo(self, photo: Photo, connected: bool | None = None,
-              party: PartyQr | None = None) -> Scene:
+              cards: tuple[QrCard, ...] = ()) -> Scene:
         """`connected`: draw the Music Assistant status badge (None = don't).
-        `party`: the Party QR code in the centre-right."""
+        `cards`: QR codes (WiFi, Party) in the centre-right."""
         W, H = self.size
         pc = self.cfg.photos
-        key = ("photo", photo.serial, connected if pc.show_status else None, self.size, party)
+        key = ("photo", photo.serial, connected if pc.show_status else None, self.size, cards)
         img = photo.image.convert("RGB")
         ratio_img, ratio_scr = img.width / img.height, W / H
         if pc.fit == "cover" or abs(ratio_img - ratio_scr) / ratio_scr < 0.1:
@@ -613,8 +613,8 @@ class Renderer:
 
         if pc.show_status and connected is not None:
             self._paste_badge(base, connected)
-        if party is not None:
-            self.draw_party(base, party)
+        if cards:
+            self.draw_qr_cards(base, cards)
 
         if not (pc.show_clock or pc.show_date):
             return Scene(key, base)
@@ -740,15 +740,15 @@ class Renderer:
     # ---------------------------------------------------------------------- clock
 
     def clock(self, connected: bool, server_name: str | None,
-              party: PartyQr | None = None) -> Scene:
-        """`party`: the Party QR code in the centre-right (the clock moves left for it)."""
+              cards: tuple[QrCard, ...] = ()) -> Scene:
+        """`cards`: QR codes (WiFi, Party) in the centre-right (the clock moves left)."""
         W, H = self.size
         base = Image.new("RGB", (W, H), (9, 9, 12))
         base.paste((22, 22, 30), (0, 0), Image.radial_gradient("L").resize((W, H))
                    .point(lambda v: 255 - min(255, v * 1.3)))
         k = min(W, H)
-        # The clock is centred in what the QR code leaves free.
-        right = self.party_box(party)[0] if party is not None else W
+        # The clock is centred in what the QR codes leave free.
+        right = self.qr_box(cards)[0] if cards else W
         status = f"Connected to {server_name}" if connected and server_name else (
             "Connected" if connected else "Waiting for Music Assistant…")
         f_status = self.fonts.get("regular", k * 0.03)
@@ -758,56 +758,94 @@ class Renderer:
         f_clock = fit_font(self.fonts, weight, k * 0.3, "88:88", right * 0.85)
         f_date = fit_font(self.fonts, "medium", k * 0.05, "Wednesday 30 September", right * 0.85)
         box = (0, int(H * 0.2), right, int(H * 0.8))
-        if party is not None:
-            self.draw_party(base, party)
-        return Scene(("clock", connected, server_name, self.size, party), base, box,
+        if cards:
+            self.draw_qr_cards(base, cards)
+        return Scene(("clock", connected, server_name, self.size, cards), base, box,
                      self._clock_drawer(box, f_clock, f_date, 0, "center"), _minute_key)
 
-    # ---------------------------------------------------------------------- party QR code
+    # ---------------------------------------------------------------------- QR code cards
 
-    def _party_layout(self, party: PartyQr) -> tuple[int, int, ImageFont.FreeTypeFont,
-                                                     list[str], ImageFont.FreeTypeFont,
-                                                     list[str], int]:
-        """(QR side, padding, title font, title lines, text font, text lines, card height)."""
+    def _qr_base_side(self) -> int:
+        """The side of the QR code on a card on its own."""
         W, H = self.size
-        side = int(min(H * 0.46, W * (0.38 if self.portrait else 0.3)))
+        return int(min(H * 0.46, W * (0.38 if self.portrait else 0.3)))
+
+    def _card_layout(self, card: QrCard, side: int) -> tuple[int, ImageFont.FreeTypeFont,
+                                                             list[str], ImageFont.FreeTypeFont,
+                                                             list[str], int]:
+        """(padding, title font, title lines, text font, text lines, card height) of `card`
+        with a code of `side` pixels."""
         pad = max(8, int(side * 0.08))
         f_title = self.fonts.get("semibold", max(11, side * 0.085))
         f_text = self.fonts.get("medium", max(10, side * 0.062))
-        if party.url:
-            title = [ellipsize(party.title, f_title, side)] if party.title else []
-            text = wrap(party.text, f_text, side, 2) if party.text else []
+        if card.data:
+            title = [ellipsize(card.title, f_title, side)] if card.title else []
+            text = wrap(card.text, f_text, side, 2) if card.text else []
             body = side
         else:  # no code: say why, in a dark card of the same width
-            title = ["Party QR code"]
-            text = wrap(party.text or "Not available", f_text, side, 3)
+            title = [ellipsize(card.title or "QR code", f_title, side)]
+            text = wrap(card.text or "Not available", f_text, side, 3)
             body = 0
         title_h = int(f_title.size * 1.5) * len(title)
         text_h = int(f_text.size * 1.4) * len(text)
         gap = int(pad * 0.6)
         height = (pad + title_h + (gap if title and body else 0) + body
                   + (gap if text and body else 0) + text_h + pad)
-        return side, pad, f_title, title, f_text, text, height
+        return pad, f_title, title, f_text, text, height
 
-    def party_box(self, party: PartyQr) -> Box:
-        """Where the Party QR code card sits: right-aligned with the badge, centred vertically."""
+    def _qr_gap(self, side: int) -> int:
+        return max(6, int(side * 0.1))  # between two cards
+
+    def _qr_column(self, cards: tuple[QrCard, ...]) -> tuple[int, list[Box]]:
+        """(code side, card boxes) of `cards`, stacked top to bottom, right-aligned with the
+        badge and centred vertically as a group. Several cards share the height one card of
+        the tallest kind would take, so the rest of the screen keeps its place."""
         W, H = self.size
-        side, pad, *_, height = self._party_layout(party)
+        side = self._qr_base_side()
+
+        def heights(s: int) -> list[int]:
+            return [self._card_layout(c, s)[-1] for c in cards]
+
+        if len(cards) > 1:
+            # Room: a card on its own with a code, a title and two lines of text.
+            pad, f_title, _, f_text, _, _ = self._card_layout(QrCard(None), side)
+            room = (2 * pad + int(f_title.size * 1.5) + side + 2 * int(pad * 0.6)
+                    + 2 * int(f_text.size * 1.4))
+            # Shrink the codes until the stack fits (fonts have a minimum size, hence a loop).
+            while side > 8 and sum(heights(side)) + self._qr_gap(side) * (len(cards) - 1) > room:
+                side = int(side * 0.95)
+        hs = heights(side)
+        gap = self._qr_gap(side)
+        pad = self._card_layout(cards[0], side)[0]
         x1 = self.badge_box()[2]
         x0 = x1 - side - 2 * pad
-        y0 = (H - height) // 2
-        return (x0, y0, x1, y0 + height)
+        y = (H - sum(hs) - gap * (len(cards) - 1)) // 2
+        boxes = []
+        for h in hs:
+            boxes.append((x0, y, x1, y + h))
+            y += h + gap
+        return side, boxes
 
-    def draw_party(self, base: Image.Image, party: PartyQr) -> None:
+    def qr_box(self, cards: tuple[QrCard, ...]) -> Box:
+        """The area of all the QR code cards (see `_qr_column`)."""
+        _, boxes = self._qr_column(cards)
+        return (boxes[0][0], boxes[0][1], boxes[-1][2], boxes[-1][3])
+
+    def draw_qr_cards(self, base: Image.Image, cards: tuple[QrCard, ...]) -> None:
+        side, boxes = self._qr_column(cards)
+        for card, box in zip(cards, boxes, strict=True):
+            self.draw_qr_card(base, card, side, box)
+
+    def draw_qr_card(self, base: Image.Image, card: QrCard, side: int, box: Box) -> None:
         """The QR code on a white card (dark modules on white, with a wide quiet zone, so phones
-        read it from across the room), the party's name above and its text under it. Without a
-        code: a dark card that says why."""
-        side, pad, f_title, title, f_text, text, height = self._party_layout(party)
-        x0, y0, x1, y1 = self.party_box(party)
+        read it from across the room), the title above and the text under it. Without a code:
+        a dark card that says why."""
+        pad, f_title, title, f_text, text, height = self._card_layout(card, side)
+        x0, y0, x1, y1 = box
         w = x1 - x0
         radius = max(6, pad)
         shape = rounded_mask((w, height), radius)
-        if party.url:
+        if card.data:
             drop_shadow(base, (x0, y0, x1, y1), radius, blur=max(4, pad), opacity=0.55,
                         offset=(0, max(1, pad // 4)))
             base.paste(QR_CARD, (x0, y0), shape)
@@ -820,10 +858,10 @@ class Renderer:
         for line in title:
             draw_text(base, (cx, y), line, f_title, color=color, alpha=alpha, anchor="ma")
             y += int(f_title.size * 1.5)
-        if party.url:
+        if card.data:
             if title:
                 y += int(pad * 0.6)
-            modules = qr_modules(party.url)
+            modules = qr_modules(card.data)
             # Whole pixels per module (crisp edges), with the 4-module quiet zone QR readers
             # want inside the white card.
             n = modules.width
@@ -837,7 +875,7 @@ class Renderer:
                 y += int(pad * 0.6)
         for line in text:
             draw_text(base, (cx, y), line, f_text, color=color,
-                      alpha=0.8 if party.url else 0.75, anchor="ma")
+                      alpha=0.8 if card.data else 0.75, anchor="ma")
             y += int(f_text.size * 1.4)
 
     def pairing(self, code: str) -> Scene:

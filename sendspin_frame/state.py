@@ -47,12 +47,13 @@ class MediaInfo:
 
 
 @dataclass(frozen=True)
-class PartyQr:
-    """The guest QR code of Music Assistant's Party plugin, for the centre-right of the screen."""
+class QrCard:
+    """A QR code on a card in the centre-right of the screen: the guest link of Music
+    Assistant's Party plugin, or the login of a WiFi network."""
 
-    url: str | None  # the guest join link; None = no code to show (`text` says why)
-    title: str | None = None  # the party's name (Party plugin setting)
-    text: str | None = None  # caption under the code (Party plugin's "QR Code Text"), or why not
+    data: str | None  # what the code holds; None = no code to show (`text` says why)
+    title: str | None = None  # above the code (the party's name, the WiFi network)
+    text: str | None = None  # caption under the code, or why there is no code
 
 
 @dataclass(frozen=True)
@@ -82,8 +83,14 @@ class Snapshot:
     pairing_code: str | None  # shown full screen while Music Assistant pairs with us
     pairing_since: float
     media: MediaInfo | None  # from the Music Assistant API, None = not known
-    party: PartyQr | None  # the Party QR code on screen, None = off
+    party: QrCard | None  # the Party QR code on screen, None = off
+    wifi: QrCard | None  # the WiFi QR code on screen, None = off
     version: int
+
+    @property
+    def qr_cards(self) -> tuple[QrCard, ...]:
+        """The QR codes on screen, top to bottom: WiFi first (guests join it first)."""
+        return tuple(c for c in (self.wifi, self.party) if c is not None)
 
 
 class SharedState:
@@ -97,7 +104,8 @@ class SharedState:
             playback_since=time.monotonic(), track=None, artwork=None,
             artwork_serial=0, photo=None, music_screen="cover", show_stats=False,
             update_notice=None, update_summary=None, update_console=None,
-            pairing_code=None, pairing_since=0.0, media=None, party=None, version=0,
+            pairing_code=None, pairing_since=0.0, media=None, party=None, wifi=None,
+            version=0,
         )
         # Latest Sendspin sync numbers (syncstats.SyncStats) for the stats overlay. Kept out of
         # the snapshot on purpose: they change every few seconds and must not trigger redraws.
@@ -147,9 +155,13 @@ class SharedState:
     def set_media(self, media: MediaInfo | None) -> None:
         self._update(media=media)
 
-    def set_party(self, party: PartyQr | None) -> None:
+    def set_party(self, party: QrCard | None) -> None:
         if party != self._snap.party:
             self._update(party=party)
+
+    def set_wifi(self, wifi: QrCard | None) -> None:
+        if wifi != self._snap.wifi:
+            self._update(wifi=wifi)
 
     def set_pairing_code(self, code: str | None) -> None:
         self._update(pairing_code=code, pairing_since=time.monotonic())

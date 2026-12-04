@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .state import MediaInfo, PartyQr
+from .state import MediaInfo, QrCard
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +39,18 @@ PARTY_RETRY_S = 30.0  # after an error
 ERROR_INVALID_COMMAND = 12  # e.g. "party/url" without the Party plugin
 ERROR_INSUFFICIENT_PERMISSIONS = 22
 
-PARTY_WAITING = PartyQr(None, text="Waiting for Music Assistant…")
-PARTY_NO_PLUGIN = PartyQr(None, text="Add the Party plugin in Music Assistant")
-PARTY_NO_GUESTS = PartyQr(None, text="Turn on guest access in the Party plugin")
-PARTY_NO_PERMISSION = PartyQr(None, text="The Music Assistant token may not use the Party plugin")
+PARTY_TITLE = "Party QR code"  # above a card without a code
+
+
+def party_unavailable(why: str) -> QrCard:
+    """The Party card without a code, saying why."""
+    return QrCard(None, PARTY_TITLE, why)
+
+
+PARTY_WAITING = party_unavailable("Waiting for Music Assistant…")
+PARTY_NO_PLUGIN = party_unavailable("Add the Party plugin in Music Assistant")
+PARTY_NO_GUESTS = party_unavailable("Turn on guest access in the Party plugin")
+PARTY_NO_PERMISSION = party_unavailable("The Music Assistant token may not use the Party plugin")
 
 
 class AuthError(Exception):
@@ -57,15 +65,15 @@ class CommandError(RuntimeError):
         self.code = code
 
 
-def party_from(url: Any, config: Any) -> PartyQr:
+def party_from(url: Any, config: Any) -> QrCard:
     """What `party/url` and `party/config` answered, as the QR code to show."""
     if not isinstance(url, str) or not url:
         return PARTY_NO_GUESTS  # the plugin answers None while guest access is off
     config = config if isinstance(config, dict) else {}
     title = config.get("party_name")
     text = config.get("qr_text")  # empty in the plugin = no text
-    return PartyQr(url, title.strip() if isinstance(title, str) and title.strip() else None,
-                   text.strip() if isinstance(text, str) and text.strip() else None)
+    return QrCard(url, title.strip() if isinstance(title, str) and title.strip() else None,
+                  text.strip() if isinstance(text, str) and text.strip() else None)
 
 
 def api_url(url: str, sendspin_url: str) -> str | None:
@@ -136,14 +144,14 @@ class MusicAssistantApi:
 
     def __init__(self, url: str, token: str, sendspin_id: Callable[[], str | None],
                  on_media: Callable[[MediaInfo | None], None],
-                 on_party: Callable[[PartyQr | None], None] | None = None) -> None:
+                 on_party: Callable[[QrCard | None], None] | None = None) -> None:
         self.url = url
         self.token = token
         self._sendspin_id = sendspin_id
         self._on_media = on_media
         self._on_party = on_party
         self._party_wanted = False
-        self._party: PartyQr | None = None  # as last reported
+        self._party: QrCard | None = None  # as last reported
         self._party_wake = asyncio.Event()
         self._ids = itertools.count(1)
         self._pending: dict[str, asyncio.Future] = {}
@@ -166,7 +174,7 @@ class MusicAssistantApi:
                 logger.error("Music Assistant API: %s. Check music_assistant.token.", exc)
                 backoff = 600.0
                 if self._party_wanted:
-                    self._set_party(PartyQr(None, text="Check music_assistant.token"))
+                    self._set_party(party_unavailable("Check music_assistant.token"))
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ConnectionError) as exc:
                 logger.warning("Music Assistant API: %s; reconnecting in %.0fs", exc or
                                type(exc).__name__, backoff)
@@ -367,7 +375,7 @@ class MusicAssistantApi:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._party_wake.wait(), delay)
 
-    async def _fetch_party(self) -> PartyQr:
+    async def _fetch_party(self) -> QrCard:
         try:
             url = await self._command("party/url")
         except CommandError as exc:
@@ -384,14 +392,14 @@ class MusicAssistantApi:
                 logger.debug("Music Assistant API: party config: %s", exc)
         return party_from(url, config)
 
-    def _set_party(self, party: PartyQr | None) -> None:
+    def _set_party(self, party: QrCard | None) -> None:
         if party == self._party:
             return
         self._party = party
         if party is None:
             logger.info("Party QR code: off")
-        elif party.url:  # not the join code itself: it lets anyone in as a guest
-            logger.info("Party QR code: guest link on %s", urlsplit(party.url).netloc)
+        elif party.data:  # not the join code itself: it lets anyone in as a guest
+            logger.info("Party QR code: guest link on %s", urlsplit(party.data).netloc)
         else:
             logger.info("Party QR code: %s", party.text)
         if self._on_party is not None:

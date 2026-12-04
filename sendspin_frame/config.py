@@ -160,6 +160,24 @@ class PartyConfig:
     show_qr: bool = False
 
 
+WIFI_SECURITY = ("WPA", "WEP", "nopass")
+
+
+@dataclass
+class WifiConfig:
+    # A QR code that logs guests' phones in to a WiFi network: point the camera at it, tap
+    # "Join". In the centre-right of the screen, above the Party QR code when both are on.
+    # Also switchable from Home Assistant ("WiFi QR code on screen").
+    show_qr: bool = False
+    ssid: str = ""  # the network's name
+    password: str = ""
+    # "WPA" (WPA, WPA2 and WPA3 Personal), "WEP" or "nopass" (an open network).
+    security: str = "WPA"
+    hidden: bool = False  # the network doesn't broadcast its name
+    # Show the password as text under the code, for guests who can't scan it.
+    show_password: bool = True
+
+
 @dataclass
 class StyleConfig:
     # Optional font overrides (paths to .ttf/.otf files).
@@ -183,6 +201,7 @@ class FrameConfig:
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     music_assistant: MusicAssistantConfig = field(default_factory=MusicAssistantConfig)
     party: PartyConfig = field(default_factory=PartyConfig)
+    wifi: WifiConfig = field(default_factory=WifiConfig)
     style: StyleConfig = field(default_factory=StyleConfig)
 
 
@@ -242,4 +261,6 @@ def load_config(path: str | None) -> FrameConfig:
         raise ValueError("photos.download_kbps must be 0 or more")
     if cfg.updates.check_hours < 0:
         raise ValueError("updates.check_hours must be 0 or more")
+    if cfg.wifi.security not in WIFI_SECURITY:
+        raise ValueError('wifi.security must be "WPA", "WEP" or "nopass"')
     return cfg

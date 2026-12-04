@@ -12,10 +12,10 @@ from PIL import Image
 
 from sendspin_frame.config import FrameConfig
 from sendspin_frame.renderer import QR_DARK, Renderer, qr_modules
-from sendspin_frame.state import PartyQr, Photo, SharedState, Track
+from sendspin_frame.state import Photo, QrCard, SharedState, Track
 
 URL = "https://app.music-assistant.io/?remote_id=ABCDEFGHIJKLMNOP&join=AbCdEf12"
-PARTY = PartyQr(URL, "Birthday party", "Scan to add your songs to the queue")
+PARTY = QrCard(URL, "Birthday party", "Scan to add your songs to the queue")
 SIZES = [(320, 240), (800, 480), (1920, 1080), (1080, 1920)]
 
 
@@ -27,8 +27,8 @@ def _overlap(a, b) -> bool:
 def test_party_card_sits_centre_right_clear_of_the_rest(size):
     W, H = size
     r = Renderer(FrameConfig(), size)
-    for party in (PARTY, PartyQr(None, text="Turn on guest access in the Party plugin")):
-        box = r.party_box(party)
+    for party in (PARTY, QrCard(None, "Party QR code", "Turn on guest access in the Party plugin")):
+        box = r.qr_box((party,))
         x0, y0, x1, y1 = box
         assert 0 <= x0 and x1 <= W and 0 <= y0 and y1 <= H
         assert x0 >= W // 2 and abs((y0 + y1) - H) <= 1  # right half, centred vertically
@@ -39,17 +39,17 @@ def test_party_card_sits_centre_right_clear_of_the_rest(size):
 @pytest.mark.parametrize("size", SIZES)
 def test_layouts_make_room_for_the_code(size):
     r = Renderer(FrameConfig(), size)
-    box = r.party_box(PARTY)
+    box = r.qr_box((PARTY,))
     now = time.monotonic()
     track = Track(title="A Really Quite Long Song Title That Needs To Wrap (Live)",
                   artist="Artist", album="Album", progress_ms=1000, duration_ms=200_000,
                   anchor_mono=now)
-    np = r.now_playing(track, None, 0, lambda: False, None, True, PARTY)
+    np = r.now_playing(track, None, 0, lambda: False, None, True, (PARTY,))
     assert not _overlap(np.dyn_box, box)  # the progress bar never draws over the card
     assert np.key != r.now_playing(track, None, 0, lambda: False, None, True).key
-    clock = r.clock(True, "MA", PARTY)
+    clock = r.clock(True, "MA", (PARTY,))
     assert clock.dyn_box[2] <= box[0]  # the clock is centred left of the card
-    photo = r.photo(Photo(Image.new("RGB", size, (90, 90, 90)), serial=1), True, PARTY)
+    photo = r.photo(Photo(Image.new("RGB", size, (90, 90, 90)), serial=1), True, (PARTY,))
     for scene in (np, clock, photo):
         frame = scene.frame(now)
         assert frame.size == size
@@ -59,11 +59,12 @@ def test_layouts_make_room_for_the_code(size):
 
 def test_qr_code_is_drawn_crisp_and_complete():
     r = Renderer(FrameConfig(), (1920, 1080))
-    party = PartyQr(URL)  # no title or text: everything dark in the card is the code
+    party = QrCard(URL)  # no title or text: everything dark in the card is the code
     base = Image.new("RGB", r.size, (40, 40, 40))
-    r.draw_party(base, party)
-    pad = r._party_layout(party)[1]
-    bx0, by0, bx1, by1 = r.party_box(party)
+    r.draw_qr_cards(base, (party,))
+    side, (box,) = r._qr_column((party,))
+    pad = r._card_layout(party, side)[0]
+    bx0, by0, bx1, by1 = box
     # Inside the card's padding (its rounded corners and shadow are dark too).
     card = base.crop((bx0 + pad, by0 + pad, bx1 - pad, by1 - pad)).convert("L")
     x0, y0, x1, y1 = card.point(lambda v: 255 if v < 128 else 0).getbbox()
@@ -108,19 +109,19 @@ def _settle(engine):
 def test_engine_shows_and_hides_the_code():
     engine, state = _capture_engine()
     engine._tick()
-    box = engine.renderer.party_box(PARTY)
+    box = engine.renderer.qr_box((PARTY,))
     plain = engine._frame.crop(box).tobytes()
     state.set_party(PARTY)
     _settle(engine)
-    assert engine._scene.key[-1] == PARTY
+    assert engine._scene.key[-1] == (PARTY,)
     assert engine._frame.crop(box).tobytes() != plain
     # A new link (the old one expired): drawn again.
-    state.set_party(PartyQr(URL.replace("AbCdEf12", "Zz99Yy88"), PARTY.title, PARTY.text))
+    state.set_party(QrCard(URL.replace("AbCdEf12", "Zz99Yy88"), PARTY.title, PARTY.text))
     _settle(engine)
-    assert engine._scene.key[-1].url.endswith("Zz99Yy88")
+    assert engine._scene.key[-1][0].data.endswith("Zz99Yy88")
     state.set_party(None)
     _settle(engine)
-    assert engine._scene.key[-1] is None
+    assert engine._scene.key[-1] == ()
     assert engine._frame.crop(box).tobytes() == plain
 
 
@@ -153,10 +154,10 @@ def test_party_from_answers():
     from sendspin_frame.ma_api import PARTY_NO_GUESTS, party_from
 
     assert party_from(None, None) == PARTY_NO_GUESTS  # guest access off
-    assert party_from(URL, {"party_name": "  ", "qr_text": ""}) == PartyQr(URL)
+    assert party_from(URL, {"party_name": "  ", "qr_text": ""}) == QrCard(URL)
     assert party_from(URL, {"party_name": "Birthday party",
                             "qr_text": "Scan to add your songs to the queue"}) == PARTY
-    assert party_from(URL, None) == PartyQr(URL)  # no config: just the code
+    assert party_from(URL, None) == QrCard(URL)  # no config: just the code
 
 
 class _FakeApi:
@@ -208,7 +209,7 @@ def test_party_follows_the_switch_and_refreshes():
         assert api.reported == [ma_api.PARTY_WAITING]
         task = asyncio.create_task(api._keep_party())
         await asyncio.sleep(0.05)
-        assert api.reported[-1] == PartyQr(URL) and api.asked == ["party/url", "party/config"]
+        assert api.reported[-1] == QrCard(URL) and api.asked == ["party/url", "party/config"]
         # Music Assistant's settings changed (e.g. guest access off): asked again at once.
         api._on_event({"event": "providers_updated"})
         await asyncio.sleep(0.05)

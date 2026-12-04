@@ -42,6 +42,8 @@ Portrait screens get a stacked layout ([screenshot](docs/screenshots/now-playing
   through MQTT discovery.
 - **Party QR code.** One switch in Home Assistant shows the guest QR code of Music Assistant's
   Party plugin in the centre-right of the screen, so guests can add songs to the queue.
+- **WiFi QR code.** Another switch shows a code that logs guests' phones in to your WiFi, with
+  the password written under it. With both on, the WiFi code sits above the Party code.
 - **Updates from Home Assistant.** The Pi checks every few hours how many Raspberry Pi OS
   packages and Python packages can be updated, and whether there is a newer sendspin-frame. The
   counts show up as sensors, and buttons install the updates. The screen tells you when there
@@ -183,6 +185,10 @@ services → MQTT**, with:
 - **Party QR code on screen**: the guest QR code of Music Assistant's
   [Party plugin](https://www.music-assistant.io/plugins/party/) in the centre-right of the
   screen, on the cover, photo and clock screens (see *Party QR code* below).
+- **WiFi QR code on screen**: a code that logs guests' phones in to a WiFi network, above the
+  Party code when both are on (see *WiFi QR code* below).
+- **WiFi QR network name** and **WiFi QR password** (under *Configuration*): the network the
+  code is for. The password shows as dots. A change shows on screen straight away.
 - **Photo Frames URL** (under *Configuration*): the slideshow's public Photo Frames link. A new
   URL takes effect straight away, no restart needed; clear it to turn the slideshow off.
 - **Audio buffer** (under *Configuration*, a list from 256 kB to 16384 kB): how much audio
@@ -191,10 +197,11 @@ services → MQTT**, with:
   the player's greeting to Music Assistant, so a change restarts sendspin-frame (the music on
   this player stops for about 10 seconds).
 
-These five are kept across restarts and can be used in automations, for example the slideshow
+These are kept across restarts and can be used in automations, for example the slideshow
 only during the evening. `now_playing.screen`, `display.show_stats`, `party.show_qr`,
-`photos.url` and `sendspin.buffer_kb` in the config are the defaults until the first change in
-Home Assistant; after that, Home Assistant's value wins.
+`wifi.show_qr`, `wifi.ssid`, `wifi.password`, `photos.url` and `sendspin.buffer_kb` in the
+config are the defaults until the first change in Home Assistant; after that, Home Assistant's
+value wins.
 
 #### Party QR code
 Guests scan the code with their phone and add songs to the queue, no account needed: it's
@@ -211,6 +218,26 @@ during `display.sleep` and with `idle.mode = "blank"`. The Party plugin's code s
 its **Party Duration** (8 hours by default); sendspin-frame asks for the link every 5 minutes,
 and straight away when the plugin's settings change, so a new code shows up by itself. When
 there's no code to show (no Party plugin, guest access off, no token), the card says why.
+
+#### WiFi QR code
+Guests point their phone's camera at the code and tap **Join**: no typing the password. Set the
+network in Home Assistant (**WiFi QR network name** and **WiFi QR password**), or in the config:
+```toml
+[wifi]
+ssid = "Guests"
+password = "..."
+security = "WPA"      # WPA (also WPA2 / WPA3), WEP, or "nopass" for an open network
+hidden = false        # true if the network doesn't broadcast its name
+show_password = true  # also write the password under the code
+```
+The card shows **WiFi: \<name\>** above the code and the password under it. Like the Party
+code, it keeps the screen on. With both codes on, they share the room one card takes: WiFi on
+top (guests join it first), Party under it. On very small screens (under about 480 pixels high)
+two codes get too small to scan, so show one at a time there.
+
+The password is never written to the log. Home Assistant shows it as dots, but it travels over
+MQTT and sits on the broker (retained) as plain text, like every other setting, and anyone who
+can see the screen can read it. Use a guest network.
 
 What's playing, as on a Sendspin ESPHome speaker (so the same dashboard card works for both):
 - **Track title**, **Artist** and **Album**: as Music Assistant sends them, so for a radio

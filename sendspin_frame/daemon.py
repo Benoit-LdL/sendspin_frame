@@ -108,6 +108,9 @@ class FrameRuntime:
         self._pairing_clear: asyncio.Task | None = None
         self._run = None  # sysstats.RunRecord
         self._party_qr = cfg.party.show_qr  # the Party QR code on screen
+        self._wifi_qr = cfg.wifi.show_qr  # the WiFi QR code on screen
+        # The network of the WiFi QR code: [wifi], or what Home Assistant set.
+        self._wifi = dataclasses.replace(cfg.wifi)
         self._ma_api = None  # ma_api.MusicAssistantApi, with [music_assistant] token
 
     # ------------------------------------------------------------------ lifecycle
@@ -140,6 +143,7 @@ class FrameRuntime:
                 logger.warning("music_assistant.token is set but there is no address: "
                                "set music_assistant.url (or sendspin.server_url)")
         self.set_party_qr(self._party_qr)
+        self.set_wifi_qr(self._wifi_qr)
         updates = None
         notice_on_screen = self.cfg.updates.show_on_screen and self.screen.running
         if self.cfg.updates.enabled and (self.cfg.mqtt.host or notice_on_screen):
@@ -165,12 +169,16 @@ class FrameRuntime:
                 make_restart_entity,
                 make_stats_entities,
                 make_update_entities,
+                make_wifi_entities,
             )
 
             entities = make_entities(lambda: self._music_screen, self.set_music_screen,
                                      lambda: self._show_stats, self.set_show_stats,
                                      lambda: self._photos_url, self.set_photos_url)
             entities.append(make_party_entity(lambda: self._party_qr, self.set_party_qr))
+            entities += make_wifi_entities(lambda: self._wifi_qr, self.set_wifi_qr,
+                                           lambda: self._wifi.ssid, self.set_wifi_ssid,
+                                           lambda: self._wifi.password, self.set_wifi_password)
             entities += make_media_entities(self._media.get)
             entities.append(make_restart_entity(self._request_restart))
             entities.append(make_buffer_entity(lambda: self.buffer_kb, self.set_buffer_kb))
@@ -281,13 +289,42 @@ class FrameRuntime:
             return
         party = None
         if show:
-            from .state import PartyQr
+            from .ma_api import party_unavailable
 
-            text = ("Set music_assistant.token for the Party QR code"
-                    if not self.cfg.music_assistant.token
-                    else "Set music_assistant.url for the Party QR code")
-            party = PartyQr(None, text=text)
+            party = party_unavailable("Set music_assistant.token for the Party QR code"
+                                      if not self.cfg.music_assistant.token
+                                      else "Set music_assistant.url for the Party QR code")
         self.screen.send("party", party)
+
+    def set_wifi_qr(self, show: bool) -> None:
+        """The QR code that logs a phone in to the WiFi network, on screen (can change at any
+        time)."""
+        from .wifi_qr import wifi_card
+
+        self._wifi_qr = show
+        card = wifi_card(self._wifi) if show else None
+        if card is None:
+            logger.info("WiFi QR code: off")
+        elif card.data:  # not the password
+            logger.info("WiFi QR code: network %s", self._wifi.ssid)
+        else:
+            logger.info("WiFi QR code: %s", card.text)
+        self.screen.send("wifi", card)
+
+    def set_wifi_ssid(self, ssid: str) -> None:
+        """The network name of the WiFi QR code (from Home Assistant)."""
+        if ssid != self._wifi.ssid:
+            self._wifi.ssid = ssid
+            if self._wifi_qr:
+                self.set_wifi_qr(True)
+
+    def set_wifi_password(self, password: str) -> None:
+        """The password of the WiFi QR code (from Home Assistant; never logged)."""
+        if password != self._wifi.password:
+            self._wifi.password = password
+            logger.info("WiFi QR code: password changed")
+            if self._wifi_qr:
+                self.set_wifi_qr(True)
 
     async def _sync_stats_loop(self) -> None:
         """Sendspin sync numbers for the corner overlay, only while it's shown."""
