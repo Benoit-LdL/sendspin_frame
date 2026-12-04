@@ -7,8 +7,8 @@ Creates a device with:
   - a "Party QR code on screen" switch (the guest QR code of Music Assistant's Party plugin)
   - a "WiFi QR code on screen" switch (logs guests' phones in to a WiFi network), with
     "WiFi QR network name" and "WiFi QR password" texts (the password as dots)
-  - an "Audio buffer" select (kB Music Assistant may send ahead; changing it restarts the
-    player, see FrameRuntime.set_buffer_kb)
+  - an "Audio buffer" select (kB Music Assistant may send ahead; a change applies from the
+    next start, e.g. the Restart button, see FrameRuntime.set_buffer_kb)
   - "Track title", "Artist", "Album" and "Sendspin pairing code" sensors, as Sendspin's ESPHome
     players have them
   - a "Restart" button (reboots the Pi, through the root helper of updates.py)
@@ -174,12 +174,23 @@ def buffer_label(kb: int) -> str:
     return "Sendspin default (32 MB)" if kb == 0 else f"{kb} kB"
 
 
-def make_buffer_entity(get: Callable[[], int], set_: Callable[[int], None]) -> Entity:
+def make_buffer_entity(get: Callable[[], int], set_: Callable[[int], None],
+                       in_use: Callable[[], int | None] = lambda: None) -> Entity:
     """How much audio (kB) Music Assistant may send ahead (sendspin.buffer_kb), as a drop-down
-    list. A current value that isn't one of the choices (from the config) is added to them."""
+    list. A current value that isn't one of the choices (from the config) is added to them.
+
+    A change applies from the next start (the Restart button). `in_use`: the size the player
+    uses now (None = not connected yet), shown with `restart_needed` as attributes.
+    """
     choices = sorted(set(BUFFER_CHOICES_KB) | {get()}, key=lambda kb: kb or 1 << 30)
+
+    def attributes() -> dict[str, Any]:
+        kb = in_use()
+        return {"in_use": buffer_label(kb) if kb is not None else None,
+                "restart_needed": kb is not None and kb != get()}
+
     return Entity("audio_buffer", "select", "Audio buffer", "mdi:tray-full",
-                  {kb: buffer_label(kb) for kb in choices}, get, set_,
+                  {kb: buffer_label(kb) for kb in choices}, get, set_, attributes=attributes,
                   extra={"entity_category": "config"})
 
 

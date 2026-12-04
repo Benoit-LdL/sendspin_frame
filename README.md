@@ -194,8 +194,10 @@ services → MQTT**, with:
 - **Audio buffer** (under *Configuration*, a list from 256 kB to 16384 kB): how much audio
   Music Assistant may send ahead (see *WiFi* below; *Sendspin default* = sendspin's own
   32 MB). A `sendspin.buffer_kb` that isn't in the list is added to it. The size is part of
-  the player's greeting to Music Assistant, so a change restarts sendspin-frame (the music on
-  this player stops for about 10 seconds).
+  the player's greeting to Music Assistant, so a change is saved and takes effect at the next
+  start: press **Restart** when you're done (you can change it several times before that).
+  Its attributes show the size in use now (`in_use`) and whether a restart is still needed
+  (`restart_needed`).
 
 These are kept across restarts and can be used in automations, for example the slideshow
 only during the evening. `now_playing.screen`, `display.show_stats`, `party.show_qr`,

@@ -10,8 +10,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
-import signal
 import time
 from pathlib import Path
 
@@ -48,11 +46,8 @@ PAIRING_TIMEOUT_S = 300
 # Update lines / live view on the screen: at most this often (a running update can print a lot).
 UPDATES_PUSH_S = 0.3
 RUN_RECORD = "sendspin-frame-run.json"
-# The audio buffer chosen in Home Assistant, kept so a restart starts with it right away.
+# The audio buffer chosen in Home Assistant: saved, and used from the next start on.
 BUFFER_FILE = "sendspin-frame-buffer-kb"
-# Exit code of a planned restart: not 0, so systemd (Restart=on-failure) starts us again.
-RESTART_EXIT_CODE = 75
-RESTART_DELAY_S = 2.0  # let the new value reach Home Assistant first
 
 
 def install_id() -> str:
@@ -98,8 +93,9 @@ class FrameRuntime:
         self._stream_started_at = 0.0  # monotonic
         # sendspin.buffer_kb, or what Home Assistant set (see set_buffer_kb).
         self.buffer_kb = cfg.sendspin.buffer_kb
-        self.client_created = False  # the buffer size has gone out to the server
-        self.planned_restart = False
+        # The size that went to Music Assistant when the player connected (None = not yet): a
+        # change only takes effect at the next start.
+        self.buffer_in_use_kb: int | None = None
         self.state_dir: Path | None = None  # the sendspin settings directory (set by the daemon)
         self._bridge = None  # mqtt.MqttBridge, with [mqtt]
         # What Home Assistant's media sensors show ("" = nothing, pairing code None = none).
@@ -181,7 +177,8 @@ class FrameRuntime:
                                            lambda: self._wifi.password, self.set_wifi_password)
             entities += make_media_entities(self._media.get)
             entities.append(make_restart_entity(self._request_restart))
-            entities.append(make_buffer_entity(lambda: self.buffer_kb, self.set_buffer_kb))
+            entities.append(make_buffer_entity(lambda: self.buffer_kb, self.set_buffer_kb,
+                                               lambda: self.buffer_in_use_kb))
             stats: dict[str, object] = {"reset_reason": reset_reason}
             stats_keys: list[str] = []
             if self.cfg.mqtt.stats_interval > 0:
@@ -370,8 +367,9 @@ class FrameRuntime:
             logger.info("Audio buffer: %d kB (set in Home Assistant)", self.buffer_kb)
 
     def set_buffer_kb(self, kb: int) -> None:
-        """The "Audio buffer" select in Home Assistant. The size goes to the server when the
-        player connects, so once connected a change means a restart of sendspin-frame."""
+        """The "Audio buffer" select in Home Assistant. The size goes to Music Assistant when
+        the player connects, so a change is saved and used from the next start (the Restart
+        button), not straight away: it can be changed several times in a row."""
         kb = max(0, min(32768, int(kb)))
         if kb == self.buffer_kb:
             return
@@ -381,13 +379,25 @@ class FrameRuntime:
                 (self.state_dir / BUFFER_FILE).write_text(f"{kb}\n")
             except OSError as exc:
                 logger.warning("Audio buffer: could not save %d kB: %s", kb, exc)
-        if not self.client_created:
+        in_use = self.buffer_in_use_kb
+        if in_use is None:
             logger.info("Audio buffer: %d kB", kb)
-            return
-        logger.info("Audio buffer: %d kB; restarting sendspin-frame to apply it", kb)
-        self.planned_restart = True
-        asyncio.get_running_loop().call_later(RESTART_DELAY_S, os.kill, os.getpid(),
-                                              signal.SIGTERM)
+        elif kb == in_use:
+            logger.info("Audio buffer: %d kB, the size in use: no restart needed", kb)
+        else:
+            logger.info("Audio buffer: %d kB from the next restart (%d kB until then)", kb,
+                        in_use)
+        self._notify_buffer()
+
+    def buffer_sent(self, kb: int) -> None:
+        """The player told Music Assistant its buffer size (when it connects)."""
+        self.buffer_in_use_kb = kb
+        self._notify_buffer()
+
+    def _notify_buffer(self) -> None:
+        """Home Assistant shows the size in use and whether a restart is needed (attributes)."""
+        if self._bridge is not None:
+            self._bridge.notify("audio_buffer")
 
     def _photo_hold(self) -> float:
         """Seconds the photo download should wait (0 = now): not while the player fills its
@@ -574,14 +584,9 @@ class FrameDaemon(daemon_mod.SendspinDaemon):
                                   else Path.home() / ".config" / "sendspin")
         await self.runtime.start()
         try:
-            code = await super().run()
+            return await super().run()
         finally:
             await self.runtime.stop()
-        if self.runtime.planned_restart:
-            logger.info("Restarting (exit code %d, systemd starts sendspin-frame again)",
-                        RESTART_EXIT_CODE)
-            return RESTART_EXIT_CODE
-        return code
 
     def _create_client(self) -> SendspinClient:
         original = daemon_mod.SendspinClient
@@ -595,7 +600,7 @@ class FrameDaemon(daemon_mod.SendspinDaemon):
             kwargs["roles"] = roles
             support = kwargs.get("player_support")
             buffer_kb = self.runtime.buffer_kb
-            self.runtime.client_created = True
+            self.runtime.buffer_sent(buffer_kb)
             if support is not None and buffer_kb > 0:
                 # How far ahead Music Assistant may send: see SendspinConfig.buffer_kb.
                 kwargs["player_support"] = dataclasses.replace(

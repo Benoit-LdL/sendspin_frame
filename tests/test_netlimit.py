@@ -91,12 +91,13 @@ def test_buffer_cap_in_client_hello(monkeypatch):
     monkeypatch.setattr(daemon.daemon_mod.SendspinDaemon, "_create_client",
                         lambda self: daemon.daemon_mod.SendspinClient(player_support=support,
                                                                       roles=[]))
+    sent = []
     rt = SimpleNamespace(cfg=FrameConfig(), artwork_size=600, buffer_kb=1536,
-                         client_created=False)
+                         buffer_sent=sent.append)
     monkeypatch.setattr(daemon.FrameDaemon, "runtime", rt, raising=False)
     d = daemon.FrameDaemon.__new__(daemon.FrameDaemon)
     assert d._create_client() == "client"
-    assert rt.client_created
+    assert sent == [1536]  # the size in use, for Home Assistant
     assert captured["player_support"].buffer_capacity == 1536 * 1024
     assert captured["player_support"].supported_formats == [fmt]
     rt.buffer_kb = 0  # sendspin's own value
@@ -118,14 +119,14 @@ def test_photo_hold_rules():
     assert rt._photo_hold() == 0  # slideshow during music
 
 
-def test_audio_buffer_entity_and_restart(tmp_path, monkeypatch):
+def test_audio_buffer_applies_at_the_next_start(tmp_path):
     from sendspin_frame import daemon
     from sendspin_frame.config import MqttConfig
     from sendspin_frame.mqtt import MqttBridge, make_buffer_entity
 
     rt = daemon.FrameRuntime(FrameConfig())
     rt.state_dir = tmp_path
-    e = make_buffer_entity(lambda: rt.buffer_kb, rt.set_buffer_kb)
+    e = make_buffer_entity(lambda: rt.buffer_kb, rt.set_buffer_kb, lambda: rt.buffer_in_use_kb)
     bridge = MqttBridge(MqttConfig(host="x"), "TV", [e])
     p = json.loads(bridge.discovery_payload(e))
     assert bridge.discovery_topic(e) == "homeassistant/select/tv/audio_buffer/config"
@@ -143,47 +144,29 @@ def test_audio_buffer_entity_and_restart(tmp_path, monkeypatch):
     assert labels.index("1000 kB") == labels.index("768 kB") + 1
     assert odd.state_payload() == "1000 kB"
 
-    kills = []
-    monkeypatch.setattr(daemon.os, "kill", lambda *a: kills.append(a))
+    p = json.loads(bridge.discovery_payload(e))
+    assert p["json_attributes_topic"] == "sendspin_frame/tv/audio_buffer/attributes"
+    assert e.attributes() == {"in_use": None, "restart_needed": False}
 
-    async def go():
-        # Before the player connected (e.g. restored from MQTT at start-up): no restart.
-        e.set(2048)
-        assert rt.buffer_kb == 2048 and not rt.planned_restart
-        assert (tmp_path / daemon.BUFFER_FILE).read_text().strip() == "2048"
-        # Once connected, a change restarts sendspin-frame (after a short delay).
-        rt.client_created = True
-        e.set(2048)  # unchanged: nothing
-        assert not rt.planned_restart
-        e.set(4096)
-        assert rt.planned_restart
-        await asyncio.sleep(daemon.RESTART_DELAY_S + 0.2)
-        assert kills and kills[0][1] == daemon.signal.SIGTERM
+    # Before the player connected (e.g. restored from MQTT at start-up): just used.
+    e.set(2048)
+    assert rt.buffer_kb == 2048
+    assert (tmp_path / daemon.BUFFER_FILE).read_text().strip() == "2048"
+    rt.buffer_sent(2048)  # the player connects with it
+    assert e.attributes() == {"in_use": "2048 kB", "restart_needed": False}
+    # Once connected, changes are saved (several in a row) and wait for the next start.
+    e.set(4096)
+    e.set(8192)
+    assert rt.buffer_kb == 8192 and rt.buffer_in_use_kb == 2048
+    assert e.state_payload() == "8192 kB"
+    assert e.attributes() == {"in_use": "2048 kB", "restart_needed": True}
+    e.set(2048)  # back to the size in use: no restart needed any more
+    assert e.attributes() == {"in_use": "2048 kB", "restart_needed": False}
+    e.set(4096)
 
-    asyncio.run(go())
     # The next start picks up the saved value.
     rt2 = daemon.FrameRuntime(FrameConfig())
     rt2.state_dir = tmp_path
     rt2._load_buffer_kb()
     assert rt2.buffer_kb == 4096
 
-
-def test_planned_restart_exit_code(monkeypatch):
-    from sendspin_frame import daemon
-
-    async def upstream_run(self):
-        return 0
-
-    async def nothing(*_a):
-        return None
-
-    rt = daemon.FrameRuntime(FrameConfig())
-    monkeypatch.setattr(rt, "start", nothing)
-    monkeypatch.setattr(rt, "stop", nothing)
-    monkeypatch.setattr(daemon.daemon_mod.SendspinDaemon, "run", upstream_run)
-    monkeypatch.setattr(daemon.FrameDaemon, "runtime", rt, raising=False)
-    d = daemon.FrameDaemon.__new__(daemon.FrameDaemon)
-    d._args = SimpleNamespace(settings=None)
-    assert asyncio.run(d.run()) == 0
-    rt.planned_restart = True
-    assert asyncio.run(d.run()) == daemon.RESTART_EXIT_CODE
